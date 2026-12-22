@@ -67,7 +67,16 @@ pipeline {
             when { environment name: 'ENGINE_CHANGED', value: 'true' }
             steps {
                 script {
-                    sh 'git fetch --tags --force'
+                    // The repo is private, so fetching tags needs the GitHub credential.
+                    withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                      usernameVariable: 'GH_USER',
+                                                      passwordVariable: 'GH_TOKEN')]) {
+                        sh '''
+                            git fetch --force \
+                                "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" \
+                                "+refs/tags/*:refs/tags/*"
+                        '''
+                    }
                     env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
                     currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"
                     echo "Version: ${env.VERSION}"
