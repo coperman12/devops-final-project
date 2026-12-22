@@ -11,6 +11,11 @@
 pipeline {
     agent any
 
+    // Local Jenkins cannot receive GitHub webhooks, so poll the repo instead.
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
     options {
         timestamps()
         disableConcurrentBuilds()
