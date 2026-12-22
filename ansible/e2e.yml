@@ -1,0 +1,51 @@
+# Node-side checks of jenkins/scripts/e2e_test.sh, after a workflow run:
+#   1. the run id is in logs/logger.log and a lifetime was completed
+#   2. the engine pod is deleted; the StatefulSet brings it back
+#   3. the run id is still in logs/logger.log (logs live on the volume)
+#
+# Usage: ansible-playbook -i inventory.ini e2e.yml -e run_id=...
+- name: Engine end-to-end checks
+  hosts: k3s
+  become: true
+  gather_facts: false
+  vars:
+    kubectl: k3s kubectl -n seyoawe
+    pod: seyoawe-engine-0
+  tasks:
+    - name: Require a run id
+      ansible.builtin.assert:
+        that: run_id is defined and run_id | length > 0
+
+    - name: The workflow wrote the run id to logs/logger.log
+      ansible.builtin.command: "{{ kubectl }} exec {{ pod }} -- grep -F {{ run_id }} logs/logger.log"
+      register: logged
+      retries: 12
+      delay: 5
+      until: logged.rc == 0
+      changed_when: false
+
+    - name: A workflow lifetime was completed
+      ansible.builtin.shell: "{{ kubectl }} exec {{ pod }} -- sh -c 'ls lifetimes/completed | wc -l'"
+      register: completed
+      changed_when: false
+      failed_when: completed.stdout | int < 1
+
+    - name: Delete the engine pod
+      ansible.builtin.command: "{{ kubectl }} delete pod {{ pod }} --wait=true"
+      changed_when: true
+
+    - name: Wait for the StatefulSet to bring it back
+      ansible.builtin.command: "{{ kubectl }} rollout status statefulset/seyoawe-engine --timeout=300s"
+      changed_when: false
+
+    - name: The run id survived the restart (state volume)
+      ansible.builtin.command: "{{ kubectl }} exec {{ pod }} -- grep -F {{ run_id }} logs/logger.log"
+      register: persisted
+      retries: 6
+      delay: 5
+      until: persisted.rc == 0
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ logged.stdout_lines | last }} | completed lifetimes: {{ completed.stdout }} | kept after restart"

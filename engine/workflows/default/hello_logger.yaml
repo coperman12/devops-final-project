@@ -1,0 +1,21 @@
+workflow:
+  name: hello_logger
+  description: Writes a greeting to logs/logger.log. Used as the deployment smoke test.
+  trigger:
+    type: api
+  match:
+    conditions:
+      - path: payload.action
+        operator: equals
+        value: hello
+        id: is_hello
+    condition_logic: is_hello
+  payload_parser:
+    - path: payload.run_id
+      var: run_id
+  steps:
+    - id: greet
+      type: action
+      action: logger.Logger.run
+      input:
+        message: "Hello from SeyoAWE, run {{ context.run_id }}"

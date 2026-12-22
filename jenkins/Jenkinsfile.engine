@@ -72,12 +72,14 @@ pipeline {
         stage('Validate modules and workflows') {
             when { environment name: 'ENGINE_CHANGED', value: 'true' }
             steps {
-                // The two upstream samples skipped here are known not to
-                // pass the schema (a reference doc and a multi-document file).
+                // Every workflow the engine serves (workflows/default/*.yaml)
+                // must pass. Of the upstream samples, the two skipped here are
+                // known not to pass the schema (a reference doc and a
+                // multi-document file).
                 sh '''
                     cd engine
                     "$VENV/bin/python" ../cli/sawectl.py validate-modules --modules modules
-                    for f in workflows/samples/*.yaml; do
+                    for f in workflows/default/*.yaml workflows/default/samples/*.yaml; do
                         case "$f" in
                             *complete_reference.yaml|*global_failure_handler.yaml) continue ;;
                         esac

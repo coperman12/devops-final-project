@@ -26,9 +26,9 @@ RUN sed -i "s/^VERSION = .*/VERSION = \"${VERSION}\"/" sawectl.py \
         --add-data module.schema.json:. \
         sawectl.py
 
-# Smoke test the packaged binary against the engine's modules and a sample.
+# Smoke test the packaged binary against the engine's modules and workflow.
 COPY engine/modules /check/modules
-COPY engine/workflows/samples/command_and_slack.yaml /check/sample.yaml
+COPY engine/workflows/default/hello_logger.yaml /check/sample.yaml
 RUN test "$(./dist/sawectl --version)" = "${VERSION}" \
     && ./dist/sawectl validate-modules --modules /check/modules \
     && ./dist/sawectl validate-workflow --workflow /check/sample.yaml --modules /check/modules

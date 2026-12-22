@@ -16,7 +16,13 @@ def engine_modules():
 
 @pytest.fixture
 def samples_dir():
-    return REPO_ROOT / "engine" / "workflows" / "samples"
+    return REPO_ROOT / "engine" / "workflows" / "default" / "samples"
+
+
+@pytest.fixture
+def workflows_dir():
+    """Workflows the engine serves (customer id 'default')."""
+    return REPO_ROOT / "engine" / "workflows" / "default"
 
 
 @pytest.fixture

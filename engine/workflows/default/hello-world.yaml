@@ -1,0 +1,19 @@
+# Scaffolded with `sawectl init workflow hello-world --workflows-path workflows/default`.
+# Run it:  sawectl run --workflow workflows/default/hello-world.yaml --server localhost:8080 --payload '{"action": "hello"}'
+workflow:
+  name: hello-world
+  trigger:
+    type: api
+  match:
+    conditions:
+      - path: payload.action
+        operator: equals
+        value: hello
+        id: is_hello
+    condition_logic: is_hello
+  steps:
+    - id: step1
+      type: action
+      action: logger.Logger.run
+      input:
+        message: Hello, world!

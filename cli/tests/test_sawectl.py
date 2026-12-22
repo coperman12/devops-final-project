@@ -164,3 +164,97 @@ def test_run_against_unreachable_server_fails(samples_dir, capsys):
         sawectl.run_workflow(args)
     assert exc.value.code == 1
     assert "Failed to trigger workflow" in capsys.readouterr().out
+
+
+# --- run: POST /api/<customer_id>/<workflow> ---------------------------------
+
+class _FakeResponse:
+    def __init__(self, body, status=200):
+        self._body = body
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._body
+
+
+@pytest.fixture
+def captured_post(monkeypatch):
+    """Replaces requests.post; returns the recorded calls."""
+    calls = []
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append({"url": url, "json": json})
+        return _FakeResponse({"status": "accepted"})
+
+    monkeypatch.setattr(sawectl.requests, "post", fake_post)
+    return calls
+
+
+def test_run_posts_to_customer_and_workflow(workflows_dir, captured_post, capsys):
+    args = SimpleNamespace(workflow=str(workflows_dir / "hello_logger.yaml"), server="engine:8080",
+                           customer=None, payload='{"action": "hello", "run_id": "42"}')
+    sawectl.run_workflow(args)
+    assert captured_post == [{"url": "http://engine:8080/api/default/hello_logger",
+                              "json": {"action": "hello", "run_id": "42"}}]
+    assert "[SUCCESS]" in capsys.readouterr().out
+
+
+def test_run_customer_flag_overrides_folder(workflows_dir, captured_post):
+    args = SimpleNamespace(workflow=str(workflows_dir / "hello_logger.yaml"), server="engine:8080",
+                           customer="acme", payload=None)
+    sawectl.run_workflow(args)
+    assert captured_post[0]["url"] == "http://engine:8080/api/acme/hello_logger"
+    assert captured_post[0]["json"] == {}
+
+
+def test_run_outside_workflows_dir_uses_default_customer(tmp_path, captured_post):
+    wf = tmp_path / "standalone.yaml"
+    wf.write_text("workflow:\n  name: standalone\n  steps: []\n")
+    sawectl.run_workflow(SimpleNamespace(workflow=str(wf), server="engine:8080", customer=None, payload=None))
+    assert captured_post[0]["url"] == "http://engine:8080/api/default/standalone"
+
+
+def test_run_rejects_invalid_payload(workflows_dir, captured_post, capsys):
+    args = SimpleNamespace(workflow=str(workflows_dir / "hello_logger.yaml"), server="engine:8080",
+                           customer=None, payload="{not json")
+    with pytest.raises(SystemExit) as exc:
+        sawectl.run_workflow(args)
+    assert exc.value.code == 1
+    assert captured_post == []
+    assert "not valid JSON" in capsys.readouterr().out
+
+
+def test_run_fails_when_engine_ignores_the_payload(workflows_dir, monkeypatch, capsys):
+    monkeypatch.setattr(sawectl.requests, "post",
+                        lambda url, json=None, timeout=None: _FakeResponse(
+                            {"status": "ignored", "reason": "match conditions not met"}))
+    args = SimpleNamespace(workflow=str(workflows_dir / "hello_logger.yaml"), server="engine:8080",
+                           customer=None, payload="{}")
+    with pytest.raises(SystemExit) as exc:
+        sawectl.run_workflow(args)
+    assert exc.value.code == 1
+    assert "match conditions not met" in capsys.readouterr().out
+
+
+# --- engine workflows and generated actions ---------------------------------
+
+@pytest.mark.parametrize("name", ["hello-world.yaml", "hello_logger.yaml"])
+def test_engine_workflows_are_valid(workflows_dir, engine_modules, name, capsys):
+    sawectl.validate_workflow_deep(_args(workflows_dir / name, engine_modules))
+    assert "VALIDATION PASSED" in capsys.readouterr().out
+
+
+def test_minimal_workflow_uses_class_qualified_action(tmp_path):
+    sawectl.init_workflow(SimpleNamespace(name="hello", full=False, workflows_path=str(tmp_path)))
+    step = yaml.safe_load((tmp_path / "hello.yaml").read_text())["workflow"]["steps"][0]
+    assert step["action"] == "logger.Logger.run"
+
+
+def test_usage_examples_use_module_class(engine_modules):
+    _, steps = sawectl.load_all_usage_examples(engine_modules, selected=["command_module", "logger"])
+    actions = sorted(s["action"] for s in steps)
+    assert actions == ["command_module.Command.run", "logger.Logger.run"]

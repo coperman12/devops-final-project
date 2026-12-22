@@ -9,6 +9,7 @@ and the Kubernetes node that runs the engine.
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [Engine container](#engine-container)
+- [Running workflows](#running-workflows)
 - [Kubernetes](#kubernetes)
 - [CLI tests and packaging](#cli-tests-and-packaging)
 - [Versioning and version coupling](#versioning-and-version-coupling)
@@ -19,6 +20,7 @@ and the Kubernetes node that runs the engine.
 - [Day-to-day operations](#day-to-day-operations)
 - [Secrets](#secrets)
 - [Design notes](#design-notes)
+- [Lecturer checklist](#lecturer-checklist)
 
 ## Architecture
 
@@ -77,8 +79,14 @@ scripts/           bootstrap.sh, destroy.sh (and common.sh, shared helpers)
 - Base `debian:bookworm-slim`, pinned to `linux/amd64` because the engine is an
   x86-64 binary.
 - `git` is installed: the engine needs it at start-up.
-- Runs as a non-root user (uid 10001) from `/opt/seyoawe`.
-- Ports: `8080` (API) and `8081` (UI).
+- Runs as a non-root user (uid 10001) from `/opt/seyoawe`, the directory that
+  holds `configuration/`, `modules/`, `workflows/`, `lifetimes/` and `logs/`.
+  All paths in `engine/configuration/config.yaml` are relative to it.
+- `modules/modules -> .` is a symlink kept in git and in the image: the engine
+  imports modules through it. Without it a triggered workflow is accepted but
+  never starts.
+- Ports: `8080` (API) and `8081` (module dispatcher, not started by the
+  community edition).
 - `HEALTHCHECK` with `curl`: every path answers 404, so any HTTP answer counts
   as healthy.
 - `VERSION` is a build argument and is written to the OCI labels.
@@ -90,6 +98,34 @@ docker build -f docker/Dockerfile.engine --build-arg VERSION=dev -t seyoawe-engi
 docker run -d -p 18080:8080 seyoawe-engine:dev
 curl -i http://localhost:18080/     # 404 means the engine is up
 ```
+
+## Running workflows
+
+The engine API is `POST /api/<customer_id>/<workflow_name>`. `customer_id`
+is set in `engine/configuration/config.yaml` (`app.customer_id: default`),
+and the workflows the engine serves live in `engine/workflows/default/`. The
+upstream samples are in `workflows/default/samples/`, which the engine
+ignores.
+
+A workflow starts only when the payload satisfies its `match` block. Both
+bundled workflows use the `logger` module (`engine/modules/logger`), which
+writes to `logs/logger.log`:
+
+| Workflow | Payload | Effect |
+|---|---|---|
+| `hello-world.yaml` | `{"action": "hello"}` | logs "Hello, world!" |
+| `hello_logger.yaml` | `{"action": "hello", "run_id": "<id>"}` | logs "Hello from SeyoAWE, run <id>" |
+
+```bash
+cd engine
+sawectl run --workflow workflows/default/hello_logger.yaml --server localhost:18080 \
+  --payload '{"action": "hello", "run_id": "42"}'
+docker exec <container> cat logs/logger.log    # the line with "run 42"
+```
+
+`sawectl run` posts to `/api/<customer_id>/<name>`. The customer id comes from
+`--customer`, or from the `workflows/<customer_id>/` folder of the file, or is
+`default`. It exits with an error when the engine does not accept the run.
 
 ## Kubernetes
 
@@ -219,6 +255,13 @@ what happened: `built`, `promoted from <version>` or `no component changed`.
    target is up and the engine probe succeeds.
 7. Verify: call the engine and Grafana from Jenkins over the private IP and
    print the public URLs.
+8. E2E test (`jenkins/scripts/e2e_test.sh`, `ansible/e2e.yml`):
+   - Download `sawectl` of the same release from GitHub and check its sha256.
+   - Run `hello_logger` on the deployed engine with a unique run id.
+   - On the node: the run id is in `logs/logger.log` and a lifetime completed.
+   - Delete the engine pod, wait for the StatefulSet, and check the line is
+     still there (state volume).
+   - Prometheus reports the engine API up again.
 
 Jenkins port 8080 is open to the admin IP and to the GitHub webhook address
 ranges (read from `api.github.com/meta`). The k3s node accepts SSH only from
@@ -382,3 +425,27 @@ git-ignored.
   ingress controller would only use memory.
 - **Separate Terraform stacks.** The CD pipeline can create and destroy the
   application node without touching Jenkins or its own state bucket.
+
+## Lecturer checklist
+
+Status of `CHECKLIST.md` from the course fork (gagishmagi/seyoawe-community),
+Part 1, mapped to this repository's layout (`engine/`, `cli/`):
+
+| Item | Status |
+|---|---|
+| Run the engine from the directory with `configuration/`, `modules/`, `workflows/` | Done: `/opt/seyoawe` in the image |
+| `directories` relative (`.`, `./modules`, `./workflows`, `./lifetimes`, `./logs`) | Done: `engine/configuration/config.yaml` |
+| `app.customer_id`, workflows in `workflows/<customer_id>/` | Done: `default`, `engine/workflows/default/` |
+| Logs in `./logs`, updated when a workflow runs | Done: checked by the E2E stage after every deploy |
+| `*.log` in `.gitignore` | Done |
+| Modules under `modules/<name>/`, shim `modules/modules -> .` | Done (the shim is required, see Engine container) |
+| Webform assets server on port 9000 | Not applicable: in this version the engine serves the webform assets itself (`/webform/<uid>/<step>/...`) |
+| Engine binaries next to the run script | Done: `engine/` and the image |
+| Rebuild `sawectl` after CLI or schema changes, artifacts out of git | Done by the CLI pipeline (`dist/` is not committed) |
+| `sawectl init module logger` | Done: `engine/modules/logger` (implemented) |
+| `sawectl init workflow hello_logger --full --modules logger` | Done: `engine/workflows/default/hello_logger.yaml` |
+| `sawectl validate-workflow` on the workflows | Done: in the engine pipeline and the unit tests |
+| `sawectl run --workflow ... --server ...` | Done: `run` now posts to `/api/<customer_id>/<workflow>` |
+
+Fixed on the way: `sawectl init workflow` wrote actions as `logger.run`; the
+engine needs `<package>.<Class>.<method>` (`logger.Logger.run`).

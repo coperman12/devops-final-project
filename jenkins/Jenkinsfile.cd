@@ -114,6 +114,23 @@ pipeline {
                 }
             }
         }
+
+        // The released CLI runs a workflow on the deployed engine; the node
+        // confirms it ran, the pod is restarted and the output survives.
+        stage('E2E test') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh '''
+                        engine=$(terraform -chdir=terraform/app output -raw engine_internal_url)
+                        prometheus=$(terraform -chdir=terraform/app output -raw prometheus_internal_url)
+                        jenkins/scripts/e2e_test.sh "$VERSION" "$engine" "$prometheus"
+                    '''
+                }
+            }
+        }
     }
 
     post {

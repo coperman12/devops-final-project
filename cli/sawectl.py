@@ -236,11 +236,14 @@ def load_all_usage_examples(modules_path, selected=None):
         try:
             with open(usage_file, "r") as f:
                 docs = list(yaml.safe_load_all(f))
+            # The engine resolves actions as <package>.<Class>.<method>.
+            manifest = load_module_manifest(modules_path, modname) or {}
+            class_name = manifest.get("class") or modname.capitalize()
             for doc in docs:
                 step = {
                     "id": f"{modname}_{doc['method']}",
                     "type": "action",
-                    "action": f"{modname}.{doc['method']}",
+                    "action": f"{modname}.{class_name}.{doc['method']}",
                     "input": doc.get("example_input", {})
                 }
                 steps.append(step)
@@ -372,19 +375,44 @@ def init_module_from_schema(args):
     print(f"[INIT] Module skeleton created at: {module_dir}")
 
 
+def resolve_customer(workflow_path, customer=None):
+    """Customer id of a workflow: given explicitly, or taken from the
+    workflows/<customer_id>/<name>.yaml layout, or 'default'."""
+    if customer:
+        return customer
+    path = Path(workflow_path).resolve()
+    if path.parent.parent.name == "workflows":
+        return path.parent.name
+    return "default"
+
+
 def run_workflow(args):
-    workflow = load_yaml(args.workflow)
+    """Trigger a workflow on a running engine: POST /api/<customer_id>/<name>.
+
+    The engine runs the workflow file it has on disk under
+    workflows/<customer_id>/; the payload must satisfy its `match` block."""
+    load_yaml(args.workflow)  # fail early on a missing or broken file
+    customer = resolve_customer(args.workflow, getattr(args, "customer", None))
+    name = Path(args.workflow).stem
     try:
-        res = requests.post(
-            f"http://{args.server}/api/adhoc",
-            json={"workflow": workflow},
-            timeout=10
-        )
+        payload = json.loads(getattr(args, "payload", None) or "{}")
+    except json.JSONDecodeError as e:
+        print(f"[ERROR] --payload is not valid JSON: {e}")
+        sys.exit(1)
+
+    url = f"http://{args.server}/api/{customer}/{name}"
+    try:
+        res = requests.post(url, json=payload, timeout=10)
         res.raise_for_status()
-        print(f"[SUCCESS] Workflow triggered. Response: {res.json()}")
+        body = res.json()
     except Exception as e:
         print(f"[ERROR] Failed to trigger workflow: {e}")
         sys.exit(1)
+
+    if body.get("status") != "accepted":
+        print(f"[ERROR] Workflow not started: {body}")
+        sys.exit(1)
+    print(f"[SUCCESS] Workflow triggered ({url}). Response: {body}")
 
 
 def init_module(args):
@@ -479,7 +507,7 @@ def init_workflow(args):
                     {
                         "id": "step1",
                         "type": "action",
-                        "action": "logger.run",
+                        "action": "logger.Logger.run",
                         "input": {"message": "Hello, world!"}
                     }
                 ]
@@ -542,9 +570,11 @@ def main():
     subparsers = parser.add_subparsers(dest="command")
 
     # run
-    p_run = subparsers.add_parser("run", help="Run a workflow ad-hoc")
+    p_run = subparsers.add_parser("run", help="Trigger a workflow on a running engine")
     p_run.add_argument("--workflow", required=True)
     p_run.add_argument("--server", required=True)
+    p_run.add_argument("--customer", help="Customer id (default: from workflows/<customer_id>/, else 'default')")
+    p_run.add_argument("--payload", help="JSON payload sent to the workflow (default: {})")
     p_run.set_defaults(func=run_workflow)
 
     # validate-workflow (deep)
@@ -606,6 +636,9 @@ def main():
         Options for `run`:
         --workflow <file>            Path to a workflow YAML file
         --server <host:port>         Address of the SeyoAWE server (e.g., localhost:8080)
+        --customer <id>              Customer id in POST /api/<customer_id>/<workflow>
+                                     (default: from workflows/<customer_id>/, else 'default')
+        --payload <json>             JSON payload for the workflow's match/payload_parser
 
         Options for `validate-workflow`:
         --workflow <file>            Workflow file to validate
@@ -619,7 +652,8 @@ def main():
 
         sawectl init module slack_module
         sawectl init workflow my_workflow --full --modules slack_module,email_module
-        sawectl run --workflow workflows/my_workflow.yaml --server localhost:8080
+        sawectl run --workflow workflows/default/hello_logger.yaml --server localhost:8080 \\
+            --payload '{"action": "hello"}'
         sawectl validate-workflow --workflow workflows/my_workflow.yaml --verbose
         sawectl validate-modules
 

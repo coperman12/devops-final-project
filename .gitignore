@@ -185,3 +185,6 @@ tf.plan
 terraform/*/.ssh/
 ansible/inventory.ini
 ansible/jenkins_inventory.ini
+
+# Engine logs stay local
+*.log

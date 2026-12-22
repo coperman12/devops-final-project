@@ -1,0 +1,20 @@
+name: logger
+class: Logger
+version: '1.0'
+author: coperman12
+methods:
+- name: run
+  description: Write a message to the engine log (logs/logger.log) and return it.
+  arguments:
+  - name: message
+    type: string
+    required: true
+  - name: level
+    type: string
+    required: false
+  returns:
+    type: object
+    structure:
+      status: one_of(['ok', 'fail'])
+      message: string
+      data: object

@@ -1,0 +1,4 @@
+method: run
+example_input:
+  message: "Hello from SeyoAWE"
+  level: info

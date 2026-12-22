@@ -30,3 +30,8 @@ output "grafana_internal_url" {
   description = "Grafana from Jenkins (private network)"
   value       = "http://${aws_instance.node.private_ip}:${var.grafana_node_port}"
 }
+
+output "prometheus_internal_url" {
+  description = "Prometheus from Jenkins (private network)"
+  value       = "http://${aws_instance.node.private_ip}:${var.prometheus_node_port}"
+}

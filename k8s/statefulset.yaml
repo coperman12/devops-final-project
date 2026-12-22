@@ -56,10 +56,10 @@ spec:
           volumeMounts:
             # Workflow run state and logs survive pod restarts.
             - name: data
-              mountPath: /opt/seyoawe/seyoawe-community/lifetimes
+              mountPath: /opt/seyoawe/lifetimes
               subPath: lifetimes
             - name: data
-              mountPath: /opt/seyoawe/seyoawe-community/logs
+              mountPath: /opt/seyoawe/logs
               subPath: logs
   volumeClaimTemplates:
     - metadata:

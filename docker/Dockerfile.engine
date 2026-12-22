@@ -17,16 +17,19 @@ RUN apt-get update \
 
 RUN useradd --create-home --uid 10001 seyoawe
 
-# config.yaml points at ./seyoawe-community/{modules,workflows,lifetimes,logs}
-# relative to the working directory, so the layout below mirrors that.
+# The engine runs from the directory that holds configuration/, modules/ and
+# workflows/: every path in configuration/config.yaml is relative to it.
+# lifetimes/ and logs/ are mounted from a volume in Kubernetes.
 WORKDIR /opt/seyoawe
-RUN mkdir -p seyoawe-community/lifetimes seyoawe-community/logs \
+RUN mkdir -p lifetimes logs \
     && chown -R seyoawe:seyoawe /opt/seyoawe
 
 COPY --chown=seyoawe:seyoawe engine/seyoawe.linux ./
 COPY --chown=seyoawe:seyoawe engine/configuration ./configuration
-COPY --chown=seyoawe:seyoawe engine/modules ./seyoawe-community/modules
-COPY --chown=seyoawe:seyoawe engine/workflows ./seyoawe-community/workflows
+# modules/modules -> . is kept as a symlink: the engine imports modules
+# through it, and workflows do not start without it.
+COPY --chown=seyoawe:seyoawe engine/modules ./modules
+COPY --chown=seyoawe:seyoawe engine/workflows ./workflows
 
 USER seyoawe
 
