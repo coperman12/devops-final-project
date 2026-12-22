@@ -19,3 +19,15 @@ variable "engine_node_port" {
   type        = number
   default     = 30080
 }
+
+variable "prometheus_node_port" {
+  description = "NodePort that exposes Prometheus"
+  type        = number
+  default     = 30090
+}
+
+variable "grafana_node_port" {
+  description = "NodePort that exposes Grafana"
+  type        = number
+  default     = 30300
+}

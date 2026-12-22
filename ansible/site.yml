@@ -2,6 +2,7 @@
 #   1. install k3s (single-node Kubernetes)
 #   2. apply the k8s manifests with the requested engine version
 #   3. wait for the rollout and check the API answers
+#   4. deploy the monitoring stack (Prometheus, Grafana) and check its targets
 #
 # Usage: ansible-playbook site.yml -e engine_version=0.3.2
 - name: Install k3s
@@ -17,6 +18,34 @@
 
     - name: Gather facts
       ansible.builtin.setup:
+
+    - name: Check whether k3s is installed
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_installed
+
+    - name: Create the k3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: "0755"
+
+    # Traefik is not used (services are exposed as NodePorts); turning it off
+    # leaves its memory to the engine and the monitoring stack.
+    - name: Write k3s configuration
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        mode: "0644"
+        content: |
+          disable:
+            - traefik
+      register: k3s_config
+
+    - name: Restart k3s after a configuration change
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted
+      when: k3s_config is changed and k3s_installed.stat.exists
 
     - name: Install k3s
       ansible.builtin.shell: |
@@ -99,3 +128,77 @@
     - name: Report
       ansible.builtin.debug:
         msg: "deployed {{ image.stdout }}"
+
+- name: Deploy monitoring
+  hosts: k3s
+  become: true
+  vars:
+    k8s_dir: /opt/seyoawe/k8s
+    prometheus_node_port: 30090
+    grafana_node_port: 30300
+  tasks:
+    - name: Check for the Grafana admin Secret
+      ansible.builtin.command: k3s kubectl -n monitoring get secret grafana-admin
+      register: grafana_secret
+      failed_when: false
+      changed_when: false
+
+    - name: Create the monitoring namespace
+      ansible.builtin.command: k3s kubectl apply -f {{ k8s_dir }}/base/monitoring/namespace.yaml
+      register: ns
+      changed_when: "'created' in ns.stdout"
+
+    # Generated once and kept in the cluster; read it with:
+    #   k3s kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d
+    - name: Create the Grafana admin Secret
+      ansible.builtin.command: >
+        k3s kubectl -n monitoring create secret generic grafana-admin
+        --from-literal=password={{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}
+      when: grafana_secret.rc != 0
+      no_log: true
+
+    - name: Apply monitoring manifests
+      ansible.builtin.command: k3s kubectl apply -k {{ k8s_dir }}/base/monitoring
+      register: mon
+      changed_when: "'configured' in mon.stdout or 'created' in mon.stdout"
+
+    - name: Wait for the monitoring rollouts
+      ansible.builtin.command: k3s kubectl -n monitoring rollout status {{ item }} --timeout=300s
+      loop:
+        - deployment/prometheus
+        - deployment/grafana
+        - deployment/kube-state-metrics
+        - deployment/blackbox-exporter
+        - daemonset/node-exporter
+      changed_when: false
+
+    - name: Check that every Prometheus target is up
+      ansible.builtin.uri:
+        url: "http://localhost:{{ prometheus_node_port }}/api/v1/query?query=up"
+        return_content: true
+      register: up
+      retries: 12
+      delay: 10
+      until: >-
+        up.json is defined and up.json.data.result | length >= 6 and
+        up.json.data.result | map(attribute='value') | map('last') | select('equalto', '1') | list | length
+        == up.json.data.result | length
+
+    - name: Check that the engine API probe succeeds
+      ansible.builtin.uri:
+        url: "http://localhost:{{ prometheus_node_port }}/api/v1/query?query=probe_success%7Bjob%3D%22engine-api%22%7D"
+        return_content: true
+      register: probe
+      retries: 6
+      delay: 10
+      until: >-
+        probe.json is defined and probe.json.data.result | length == 1 and
+        probe.json.data.result[0].value[1] == '1'
+
+    - name: Check that Grafana is healthy
+      ansible.builtin.uri:
+        url: "http://localhost:{{ grafana_node_port }}/api/health"
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "monitoring up: {{ up.json.data.result | length }} targets, engine API probe OK"

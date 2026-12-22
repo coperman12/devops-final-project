@@ -14,6 +14,7 @@ and the Kubernetes node that runs the engine.
 - [Versioning and version coupling](#versioning-and-version-coupling)
 - [CI pipelines](#ci-pipelines)
 - [CD pipeline](#cd-pipeline)
+- [Observability](#observability)
 - [Setting up the platform](#setting-up-the-platform)
 - [Day-to-day operations](#day-to-day-operations)
 - [Secrets](#secrets)
@@ -34,9 +35,12 @@ and the Kubernetes node that runs the engine.
  │                 └ Ansible (SSH) ───────────┤                  │
  │                                            v                  │
  │                          k3s EC2 (t3.small)                   │
- │                           └─ namespace seyoawe                │
- │                              StatefulSet seyoawe-engine + PVC │
- │                              NodePort 30080 -> 8080           │
+ │                           ├─ namespace seyoawe                │
+ │                           │   StatefulSet engine + PVC        │
+ │                           │   NodePort 30080 -> 8080          │
+ │                           └─ namespace monitoring             │
+ │                               Prometheus  NodePort 30090      │
+ │                               Grafana     NodePort 30300      │
  └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -57,6 +61,7 @@ engine/            engine binary, configuration, modules and workflows
 cli/               sawectl CLI, JSON schemas, requirements, tests/
 docker/            Dockerfile.engine, Dockerfile.cli
 k8s/               namespace, services, StatefulSet, kustomization (base)
+k8s/monitoring/    Prometheus, Grafana, exporters, alert rules, dashboard
 jenkins/           Jenkinsfile.engine, Jenkinsfile.cli, Jenkinsfile.cd
 jenkins/scripts/   versioning and release helpers used by the pipelines
 jenkins/image/     Jenkins server image: plugins, tools, JCasC (casc.yaml)
@@ -209,11 +214,76 @@ what happened: `built`, `promoted from <version>` or `no component changed`.
    - Install k3s.
    - Copy the base manifests and render the overlay for the version.
    - Run `kubectl apply -k` and wait for the rollout.
-6. Verify: call the engine from Jenkins over the private IP and print the
-   public URL.
+6. Ansible deploys the monitoring stack and checks that every Prometheus
+   target is up and the engine probe succeeds.
+7. Verify: call the engine and Grafana from Jenkins over the private IP and
+   print the public URLs.
 
-The k3s node accepts SSH only from the Jenkins security group. The API port
-`30080` is open to Jenkins and to the admin IP.
+The k3s node accepts SSH only from the Jenkins security group. The engine,
+Prometheus and Grafana ports (`30080`, `30090`, `30300`) are open to Jenkins
+and to the admin IP only.
+
+## Observability
+
+`k8s/monitoring/` is deployed by the CD pipeline next to the engine, in the
+`monitoring` namespace. It also works on a local cluster:
+
+```bash
+kubectl apply -f k8s/monitoring/namespace.yaml
+kubectl -n monitoring create secret generic grafana-admin --from-literal=password=<choose one>
+kubectl apply -k k8s/monitoring
+```
+
+| Component | Role |
+|---|---|
+| Prometheus | scrapes every 30s, keeps 7 days on a 2Gi PVC, evaluates the alert rules |
+| blackbox-exporter | probes the engine API from inside the cluster |
+| kube-state-metrics | StatefulSet readiness, restarts, PVC phase, running image |
+| node-exporter | node CPU, memory and disk |
+| kubelet / cAdvisor | container CPU and memory, read through the API server |
+| Grafana | Prometheus data source and the SeyoAWE dashboard, provisioned from files |
+
+The engine has no metrics endpoint and answers 404 on every path it does not
+serve. It is therefore monitored from the outside: the probe accepts 200 and
+404 as "up", and measures the response time.
+
+**Dashboard** (`SeyoAWE engine`, the Grafana home page):
+
+- Status row:
+  - API up/down and the last HTTP status.
+  - Deployed version, read from the image tag.
+  - Ready replicas, restarts in the last 24 hours, and firing alerts.
+- API response time and availability (5 minute average).
+- Engine CPU and memory, next to the container limits.
+- Node CPU, memory and disk.
+- A table of pending and firing alerts.
+
+**Alert rules** (`k8s/monitoring/config/alerts.yml`):
+
+| Alert | Fires when |
+|---|---|
+| `EngineDown` | the API probe fails for 2 minutes |
+| `EngineSlow` | the average response time is over 1s for 5 minutes |
+| `EngineNotReady` | the StatefulSet has no ready pod for 5 minutes |
+| `EngineRestarting` | more than 2 restarts in 15 minutes |
+| `EngineVolumeNotBound` | the state PVC is not Bound for 5 minutes |
+| `NodeMemoryHigh` | node memory above 90% for 10 minutes |
+| `NodeDiskHigh` | root disk above 85% for 10 minutes |
+
+Alerts are shown in Prometheus (`/alerts`) and on the dashboard. There is no
+Alertmanager: the node is a t3.small, and notifications are out of scope.
+
+Access, from the admin IP only:
+
+- Grafana: `http://<node-ip>:30300`. Anonymous users get read-only access.
+- Prometheus: `http://<node-ip>:30090`.
+
+The URLs are printed by the CD pipeline. The Grafana admin password is read on
+the node:
+
+```bash
+k3s kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d
+```
 
 ## Setting up the platform
 
@@ -277,6 +347,7 @@ Remove everything:
 | GitHub token, Docker Hub token | SSM `/seyoawe/github/token`, `/seyoawe/dockerhub/token` |
 | Jenkins admin password | SSM `/seyoawe/jenkins/admin-password` (generated by Terraform) |
 | AWS access for Jenkins | instance IAM role, no keys |
+| Grafana admin password | Kubernetes Secret `monitoring/grafana-admin`, generated by Ansible on the first deploy |
 | SSH keys | generated by Terraform in `terraform/*/.ssh/` (git-ignored) |
 
 The repository contains no secrets. Terraform state and inventories are
@@ -292,5 +363,10 @@ git-ignored.
   so it needs a stable volume.
 - **k3s on one EC2 instance instead of EKS.** It stays inside the free tier, and
   the manifests are standard Kubernetes.
+- **Plain manifests for monitoring instead of a Helm chart.** The full
+  kube-prometheus stack does not fit in 2GB next to k3s and the engine; the
+  plain manifests use about 400MiB and every setting is visible in the repo.
+- **Traefik is turned off in k3s.** Services are exposed as NodePorts, so the
+  ingress controller would only use memory.
 - **Separate Terraform stacks.** The CD pipeline can create and destroy the
   application node without touching Jenkins or its own state bucket.

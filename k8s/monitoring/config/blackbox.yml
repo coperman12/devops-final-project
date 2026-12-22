@@ -1,0 +1,9 @@
+modules:
+  # The engine answers 404 on every path it does not serve, so a 404 still
+  # proves that the API is up.
+  http_any:
+    prober: http
+    timeout: 5s
+    http:
+      valid_status_codes: [200, 404]
+      preferred_ip_protocol: ip4

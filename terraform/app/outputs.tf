@@ -15,3 +15,18 @@ output "engine_internal_url" {
   description = "Engine API from Jenkins (private network)"
   value       = "http://${aws_instance.node.private_ip}:${var.engine_node_port}"
 }
+
+output "prometheus_url" {
+  description = "Prometheus from the admin workstation"
+  value       = "http://${aws_eip.node.public_ip}:${var.prometheus_node_port}"
+}
+
+output "grafana_url" {
+  description = "Grafana from the admin workstation (read-only without login)"
+  value       = "http://${aws_eip.node.public_ip}:${var.grafana_node_port}"
+}
+
+output "grafana_internal_url" {
+  description = "Grafana from Jenkins (private network)"
+  value       = "http://${aws_instance.node.private_ip}:${var.grafana_node_port}"
+}

@@ -1,0 +1,30 @@
+# Monitoring stack for the SeyoAWE engine: Prometheus, Grafana, alert rules
+# and the exporters they need. Deployed next to the engine:
+#   kubectl apply -k k8s/monitoring
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - namespace.yaml
+  - prometheus.yaml
+  - blackbox-exporter.yaml
+  - kube-state-metrics.yaml
+  - node-exporter.yaml
+  - grafana.yaml
+# Config files become ConfigMaps. The name hash changes with the content, so
+# editing a file rolls the pods that use it.
+configMapGenerator:
+  - name: prometheus-config
+    files:
+      - config/prometheus.yml
+      - config/alerts.yml
+  - name: blackbox-config
+    files:
+      - config/blackbox.yml
+  - name: grafana-provisioning
+    files:
+      - grafana/datasource.yaml
+      - grafana/dashboards.yaml
+  - name: grafana-dashboards
+    files:
+      - grafana/seyoawe.json

@@ -1,0 +1,66 @@
+groups:
+  - name: seyoawe-engine
+    rules:
+      - alert: EngineDown
+        expr: probe_success{job="engine-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: SeyoAWE engine API does not answer
+          description: The API probe to {{ $labels.instance }} has failed for 2 minutes.
+
+      - alert: EngineSlow
+        expr: avg_over_time(probe_duration_seconds{job="engine-api"}[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: SeyoAWE engine answers slowly
+          description: Average API response time is {{ $value | humanizeDuration }} over 5 minutes.
+
+      - alert: EngineNotReady
+        expr: kube_statefulset_status_replicas_ready{namespace="seyoawe", statefulset="seyoawe-engine"} < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: SeyoAWE engine has no ready replica
+          description: The StatefulSet has had no ready pod for 5 minutes.
+
+      - alert: EngineRestarting
+        expr: increase(kube_pod_container_status_restarts_total{namespace="seyoawe"}[15m]) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: SeyoAWE engine is restarting
+          description: '{{ $labels.pod }} restarted {{ $value | printf "%.0f" }} times in 15 minutes.'
+
+      - alert: EngineVolumeNotBound
+        expr: kube_persistentvolumeclaim_status_phase{namespace="seyoawe", phase="Bound"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: SeyoAWE state volume is not bound
+          description: PVC {{ $labels.persistentvolumeclaim }} is not Bound; workflow state cannot be saved.
+
+  - name: node
+    rules:
+      - alert: NodeMemoryHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Node memory above 90%
+          description: '{{ $labels.node }} uses {{ $value | humanizePercentage }} of its memory.'
+
+      - alert: NodeDiskHigh
+        expr: 1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Node root disk above 85%
+          description: '{{ $labels.node }} root disk is {{ $value | humanizePercentage }} full.'

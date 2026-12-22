@@ -58,6 +58,24 @@ resource "aws_security_group" "node" {
     cidr_blocks     = [var.admin_cidr]
   }
 
+  ingress {
+    description     = "Prometheus"
+    from_port       = var.prometheus_node_port
+    to_port         = var.prometheus_node_port
+    protocol        = "tcp"
+    security_groups = [data.aws_security_group.jenkins.id]
+    cidr_blocks     = [var.admin_cidr]
+  }
+
+  ingress {
+    description     = "Grafana"
+    from_port       = var.grafana_node_port
+    to_port         = var.grafana_node_port
+    protocol        = "tcp"
+    security_groups = [data.aws_security_group.jenkins.id]
+    cidr_blocks     = [var.admin_cidr]
+  }
+
   egress {
     from_port   = 0
     to_port     = 0

@@ -103,7 +103,13 @@ pipeline {
                         code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" "$url/")
                         echo "engine at $url answered HTTP $code"
                         [ "$code" = 200 ] || [ "$code" = 404 ]
-                        echo "public URL (admin only): $(terraform output -raw engine_url)"
+                        grafana=$(terraform output -raw grafana_internal_url)
+                        curl -sf -m 10 "$grafana/api/health"
+                        echo
+                        echo "public URLs (admin only):"
+                        echo "  engine     $(terraform output -raw engine_url)"
+                        echo "  grafana    $(terraform output -raw grafana_url)"
+                        echo "  prometheus $(terraform output -raw prometheus_url)"
                     '''
                 }
             }
