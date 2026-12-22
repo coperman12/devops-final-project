@@ -156,3 +156,11 @@ def test_no_command_prints_usage(monkeypatch, capsys):
         sawectl.main()
     assert exc.value.code == 0
     assert "Usage: sawectl" in capsys.readouterr().out
+
+
+def test_run_against_unreachable_server_fails(samples_dir, capsys):
+    args = SimpleNamespace(workflow=str(samples_dir / "command_and_slack.yaml"), server="127.0.0.1:1")
+    with pytest.raises(SystemExit) as exc:
+        sawectl.run_workflow(args)
+    assert exc.value.code == 1
+    assert "Failed to trigger workflow" in capsys.readouterr().out
