@@ -1,0 +1,67 @@
+# Jenkins Configuration as Code.
+# Secrets and environment come from the container environment, which the
+# Ansible playbook (ansible/jenkins.yml) writes from SSM Parameter Store.
+jenkins:
+  systemMessage: "SeyoAWE CI/CD"
+  numExecutors: 2
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          password: ${JENKINS_ADMIN_PASSWORD}
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+  globalNodeProperties:
+    - envVars:
+        env:
+          - key: TF_STATE_BUCKET
+            value: ${TF_STATE_BUCKET:-}
+          - key: AWS_REGION
+            value: ${AWS_REGION:-eu-central-1}
+          - key: TF_VAR_admin_cidr
+            value: ${ADMIN_CIDR:-}
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - usernamePassword:
+              scope: GLOBAL
+              id: github-credentials
+              description: "GitHub token for the pipelines"
+              username: coperman12
+              password: ${GITHUB_TOKEN:-}
+          - usernamePassword:
+              scope: GLOBAL
+              id: dockerhub-credentials
+              description: "Docker Hub access token"
+              username: coperman
+              password: ${DOCKERHUB_TOKEN:-}
+
+unclassified:
+  location:
+    url: ${JENKINS_PUBLIC_URL:-http://localhost:8080/}
+
+jobs:
+  # No ${...} in the script: JCasC would read it as an environment variable.
+  - script: >
+      ['engine', 'cli', 'cd'].each { name ->
+        pipelineJob('seyoawe-' + name) {
+          definition {
+            cpsScm {
+              scm {
+                git {
+                  remote {
+                    url('https://github.com/coperman12/devops-final-project.git')
+                    credentials('github-credentials')
+                  }
+                  branch('*/main')
+                }
+              }
+              scriptPath('jenkins/Jenkinsfile.' + name)
+            }
+          }
+        }
+      }

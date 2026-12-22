@@ -1,0 +1,17 @@
+output "node_private_ip" {
+  value = aws_instance.node.private_ip
+}
+
+output "node_public_ip" {
+  value = aws_eip.node.public_ip
+}
+
+output "engine_url" {
+  description = "Engine API from the admin workstation"
+  value       = "http://${aws_eip.node.public_ip}:${var.engine_node_port}"
+}
+
+output "engine_internal_url" {
+  description = "Engine API from Jenkins (private network)"
+  value       = "http://${aws_instance.node.private_ip}:${var.engine_node_port}"
+}

@@ -1,5 +1,8 @@
-// CD pipeline: provision AWS with Terraform, configure with Ansible,
-// deploy the engine to Kubernetes (k3s) at a released version.
+// CD pipeline: provision the k3s node with Terraform, configure it with
+// Ansible and deploy the engine at a released version.
+//
+// Runs on the cloud Jenkins: AWS access comes from the instance IAM role,
+// Terraform state is in S3 (TF_STATE_BUCKET, set by the bootstrap stack).
 //
 // Parameters:
 //   ACTION        deploy | destroy
@@ -9,7 +12,7 @@ pipeline {
     agent any
 
     parameters {
-        choice(name: 'ACTION', choices: ['deploy', 'destroy'], description: 'deploy or tear everything down')
+        choice(name: 'ACTION', choices: ['deploy', 'destroy'], description: 'deploy or tear the k3s node down')
         string(name: 'VERSION', defaultValue: '', description: 'Engine version, e.g. 0.3.2 (empty = latest release)')
         booleanParam(name: 'AUTO_APPROVE', defaultValue: false, description: 'Apply the Terraform plan without asking')
     }
@@ -20,13 +23,11 @@ pipeline {
     }
 
     environment {
-        AWS = 'aws-credentials'               // access key id + secret key
         GITHUB = 'github-credentials'
         REPO_URL = 'github.com/coperman12/devops-final-project.git'
         IMAGE = 'coperman/seyoawe-engine'
-        // Terraform state survives workspace cleanups.
-        TF_STATE = '/var/jenkins_home/tfstate/seyoawe.tfstate'
         TF_IN_AUTOMATION = 'true'
+        TF_VAR_aws_region = "${env.AWS_REGION}"
     }
 
     stages {
@@ -51,20 +52,20 @@ pipeline {
 
         stage('Terraform plan') {
             steps {
-                withCredentials([usernamePassword(credentialsId: env.AWS,
-                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
-                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
-                    dir('terraform') {
-                        sh '''
-                            mkdir -p "$(dirname "$TF_STATE")"
-                            terraform init -input=false -backend-config="path=$TF_STATE"
-                            if [ "$ACTION" = destroy ]; then
-                                terraform plan -input=false -destroy -out=tf.plan
-                            else
-                                terraform plan -input=false -out=tf.plan
-                            fi
-                        '''
-                    }
+                dir('terraform/app') {
+                    sh '''
+                        test -n "$TF_STATE_BUCKET" || { echo "TF_STATE_BUCKET is not set"; exit 1; }
+                        terraform init -input=false -reconfigure \
+                            -backend-config="bucket=$TF_STATE_BUCKET" \
+                            -backend-config="key=app/terraform.tfstate" \
+                            -backend-config="region=$AWS_REGION" \
+                            -backend-config="use_lockfile=true"
+                        if [ "$ACTION" = destroy ]; then
+                            terraform plan -input=false -destroy -out=tf.plan
+                        else
+                            terraform plan -input=false -out=tf.plan
+                        fi
+                    '''
                 }
             }
         }
@@ -78,12 +79,8 @@ pipeline {
 
         stage('Terraform apply') {
             steps {
-                withCredentials([usernamePassword(credentialsId: env.AWS,
-                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
-                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
-                    dir('terraform') {
-                        sh 'terraform apply -input=false tf.plan'
-                    }
+                dir('terraform/app') {
+                    sh 'terraform apply -input=false tf.plan'
                 }
             }
         }
@@ -92,20 +89,21 @@ pipeline {
             when { expression { params.ACTION == 'deploy' } }
             steps {
                 dir('ansible') {
-                    sh 'ansible-playbook site.yml -e engine_version="$VERSION"'
+                    sh 'ansible-playbook -i inventory.ini site.yml -e engine_version="$VERSION"'
                 }
             }
         }
 
-        stage('Verify from outside') {
+        stage('Verify') {
             when { expression { params.ACTION == 'deploy' } }
             steps {
-                dir('terraform') {
+                dir('terraform/app') {
                     sh '''
-                        url=$(terraform output -raw engine_url)
+                        url=$(terraform output -raw engine_internal_url)
                         code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" "$url/")
                         echo "engine at $url answered HTTP $code"
                         [ "$code" = 200 ] || [ "$code" = 404 ]
+                        echo "public URL (admin only): $(terraform output -raw engine_url)"
                     '''
                 }
             }
@@ -115,11 +113,8 @@ pipeline {
     post {
         success {
             script {
-                if (params.ACTION == 'deploy') {
-                    currentBuild.description = "engine v${env.VERSION} on AWS"
-                } else {
-                    currentBuild.description = 'infrastructure destroyed'
-                }
+                currentBuild.description = params.ACTION == 'deploy' ?
+                    "engine v${env.VERSION} on AWS" : 'k3s node destroyed'
             }
         }
     }

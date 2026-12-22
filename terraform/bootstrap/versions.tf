@@ -1,9 +1,8 @@
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.10"
 
-  # State stays local. The CD pipeline points it at a persistent path in
-  # the Jenkins home with -backend-config (an S3 backend would replace this
-  # in a shared setup).
+  # The bootstrap stack creates the S3 state bucket itself, so its own state
+  # stays local on the machine that runs scripts/bootstrap.sh.
   backend "local" {}
 
   required_providers {
@@ -23,6 +22,10 @@ terraform {
       source  = "hashicorp/http"
       version = "~> 3.4"
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
   }
 }
 
@@ -32,6 +35,7 @@ provider "aws" {
   default_tags {
     tags = {
       Project   = "seyoawe"
+      Stack     = "bootstrap"
       ManagedBy = "terraform"
     }
   }

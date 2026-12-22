@@ -177,9 +177,11 @@ cython_debug/
 .pypirc
 
 # Terraform / Ansible (generated, may hold secrets)
-terraform/.terraform/
-terraform/*.tfstate
-terraform/*.tfstate.*
-terraform/.ssh/
-terraform/*.tfplan
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tf.plan
+terraform/*/.ssh/
 ansible/inventory.ini
+ansible/jenkins_inventory.ini

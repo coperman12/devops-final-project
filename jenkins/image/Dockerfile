@@ -1,5 +1,5 @@
-# Local Jenkins used to develop and test the pipelines.
-# It reuses the host Docker daemon (socket mounted at run time), so image
+# Jenkins image for the project (runs on the Jenkins EC2 server).
+# It uses the host Docker daemon (socket mounted at run time), so image
 # builds and smoke tests in the pipelines run on the same machine.
 FROM jenkins/jenkins:lts-jdk17
 

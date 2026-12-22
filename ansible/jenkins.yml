@@ -1,0 +1,80 @@
+# Configures the Jenkins EC2 server created by terraform/bootstrap.
+#   1. install Docker
+#   2. build the Jenkins image from jenkins/image (plugins + JCasC)
+#   3. run Jenkins with secrets from the environment of scripts/bootstrap.sh
+#
+# Secrets are read from the controller's environment and only written to a
+# root-only env file on the server.
+- name: Jenkins server
+  hosts: jenkins
+  become: true
+  gather_facts: false
+  vars:
+    base_dir: /opt/jenkins
+    env_file: /opt/jenkins/jenkins.env
+    jenkins_image: seyoawe-jenkins:latest
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Install Docker
+      ansible.builtin.apt:
+        name: docker.io
+        state: present
+        update_cache: true
+
+    - name: Start Docker
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Copy the Jenkins image sources
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../jenkins/image/"
+        dest: "{{ base_dir }}/image/"
+        mode: "0644"
+
+    - name: Build the Jenkins image
+      ansible.builtin.command: docker build -t {{ jenkins_image }} {{ base_dir }}/image
+      register: build
+      changed_when: "'Using cache' not in build.stdout or 'Successfully built' in build.stdout"
+
+    - name: Write the Jenkins environment file
+      ansible.builtin.copy:
+        dest: "{{ env_file }}"
+        mode: "0600"
+        content: |
+          JENKINS_ADMIN_PASSWORD={{ lookup('env', 'JENKINS_ADMIN_PASSWORD') }}
+          GITHUB_TOKEN={{ lookup('env', 'GITHUB_TOKEN') }}
+          DOCKERHUB_TOKEN={{ lookup('env', 'DOCKERHUB_TOKEN') }}
+          TF_STATE_BUCKET={{ lookup('env', 'TF_STATE_BUCKET') }}
+          AWS_REGION={{ lookup('env', 'AWS_REGION') }}
+          ADMIN_CIDR={{ lookup('env', 'ADMIN_CIDR') }}
+          JENKINS_PUBLIC_URL={{ lookup('env', 'JENKINS_PUBLIC_URL') }}
+      no_log: true
+
+    - name: (Re)start the Jenkins container
+      ansible.builtin.shell: |
+        docker rm -f jenkins >/dev/null 2>&1 || true
+        docker run -d --name jenkins --restart unless-stopped \
+          --user root \
+          -p 8080:8080 \
+          -v jenkins_home:/var/jenkins_home \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          --env-file {{ env_file }} \
+          {{ jenkins_image }}
+      changed_when: true
+
+    - name: Wait for Jenkins
+      ansible.builtin.uri:
+        url: http://localhost:8080/login
+        status_code: 200
+      register: login
+      retries: 30
+      delay: 5
+      until: login is succeeded

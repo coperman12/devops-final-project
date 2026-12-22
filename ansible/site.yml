@@ -24,7 +24,8 @@
         curl -sfL https://get.k3s.io | \
           INSTALL_K3S_CHANNEL="{{ k3s_channel }}" sh -s - \
             --write-kubeconfig-mode 644 \
-            --tls-san {{ inventory_hostname }}
+            --tls-san {{ inventory_hostname }} \
+            --tls-san {{ public_ip | default(inventory_hostname) }}
       args:
         executable: /bin/bash
         creates: /usr/local/bin/k3s
