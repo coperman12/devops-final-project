@@ -1,0 +1,37 @@
+# Headless service: gives each StatefulSet pod a stable DNS name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: seyoawe-headless
+  namespace: seyoawe
+  labels:
+    app: seyoawe-engine
+spec:
+  clusterIP: None
+  selector:
+    app: seyoawe-engine
+  ports:
+    - name: api
+      port: 8080
+    - name: dispatcher
+      port: 8081
+---
+# Regular service used by clients inside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: seyoawe-engine
+  namespace: seyoawe
+  labels:
+    app: seyoawe-engine
+spec:
+  type: ClusterIP
+  selector:
+    app: seyoawe-engine
+  ports:
+    - name: api
+      port: 8080
+      targetPort: api
+    - name: dispatcher
+      port: 8081
+      targetPort: dispatcher

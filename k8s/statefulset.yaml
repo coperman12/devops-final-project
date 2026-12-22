@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: seyoawe-engine
+  namespace: seyoawe
+  labels:
+    app: seyoawe-engine
+spec:
+  serviceName: seyoawe-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: seyoawe-engine
+  template:
+    metadata:
+      labels:
+        app: seyoawe-engine
+    spec:
+      securityContext:
+        runAsUser: 10001
+        runAsNonRoot: true
+        fsGroup: 10001
+      containers:
+        - name: engine
+          # Replaced by the CI-published Docker Hub image later on.
+          image: seyoawe-engine:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: api
+              containerPort: 8080
+            - name: dispatcher
+              containerPort: 8081
+          # The engine has no health route (every path answers 404), so the
+          # probes check that the TCP port accepts connections.
+          startupProbe:
+            tcpSocket:
+              port: api
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: api
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: api
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            # Workflow run state and logs survive pod restarts.
+            - name: data
+              mountPath: /opt/seyoawe/seyoawe-community/lifetimes
+              subPath: lifetimes
+            - name: data
+              mountPath: /opt/seyoawe/seyoawe-community/logs
+              subPath: logs
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
