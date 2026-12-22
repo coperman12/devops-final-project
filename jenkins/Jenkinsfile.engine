@@ -1,0 +1,141 @@
+// CI pipeline for the SeyoAWE engine.
+// Lint -> validate -> build image -> smoke test -> tag -> push to Docker Hub.
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE = 'coperman/seyoawe-engine'
+        DOCKERHUB = 'dockerhub-credentials'   // username + access token
+        GITHUB = 'github-credentials'         // used to push the release tag
+        VENV = "${WORKSPACE}/.venv"
+    }
+
+    stages {
+        stage('Detect changes') {
+            steps {
+                script {
+                    // Skip the build when nothing the engine image depends on changed.
+                    def paths = ['engine/', 'docker/Dockerfile.engine', 'jenkins/Jenkinsfile.engine']
+                    def base = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD~1'
+                    def changed = sh(
+                        script: "git diff --name-only ${base} HEAD -- ${paths.join(' ')} | wc -l",
+                        returnStdout: true).trim().toInteger()
+                    env.ENGINE_CHANGED = (changed > 0 || !env.GIT_PREVIOUS_SUCCESSFUL_COMMIT) ? 'true' : 'false'
+                    echo "Engine changed: ${env.ENGINE_CHANGED}"
+                }
+            }
+        }
+
+        stage('Lint') {
+            when { environment name: 'ENGINE_CHANGED', value: 'true' }
+            steps {
+                sh '''
+                    python3 -m venv "$VENV"
+                    "$VENV/bin/pip" install -q flake8 pyyaml jsonschema requests
+                    # Hard failures: syntax errors and undefined names.
+                    "$VENV/bin/flake8" --select=E9,F63,F7,F82 engine/modules cli
+                    # Style issues are reported but do not fail the build.
+                    "$VENV/bin/flake8" --exit-zero engine/modules cli | tail -n 15
+                '''
+            }
+        }
+
+        stage('Validate modules and workflows') {
+            when { environment name: 'ENGINE_CHANGED', value: 'true' }
+            steps {
+                // The two upstream samples skipped here are known not to
+                // pass the schema (a reference doc and a multi-document file).
+                sh '''
+                    cd engine
+                    "$VENV/bin/python" ../cli/sawectl.py validate-modules --modules modules
+                    for f in workflows/samples/*.yaml; do
+                        case "$f" in
+                            *complete_reference.yaml|*global_failure_handler.yaml) continue ;;
+                        esac
+                        "$VENV/bin/python" ../cli/sawectl.py validate-workflow --workflow "$f" --modules modules
+                    done
+                '''
+            }
+        }
+
+        stage('Version') {
+            when { environment name: 'ENGINE_CHANGED', value: 'true' }
+            steps {
+                script {
+                    sh 'git fetch --tags --force'
+                    env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"
+                    echo "Version: ${env.VERSION}"
+                }
+            }
+        }
+
+        stage('Build image') {
+            when { environment name: 'ENGINE_CHANGED', value: 'true' }
+            steps {
+                sh 'docker build -f docker/Dockerfile.engine -t "$IMAGE:$VERSION" .'
+            }
+        }
+
+        stage('Smoke test') {
+            when { environment name: 'ENGINE_CHANGED', value: 'true' }
+            steps {
+                // Start the image and wait for the engine to answer on 8080.
+                sh '''
+                    docker rm -f engine-smoke >/dev/null 2>&1 || true
+                    docker run -d --name engine-smoke "$IMAGE:$VERSION"
+                    for i in $(seq 1 30); do
+                        if docker exec engine-smoke curl -s -o /dev/null http://localhost:8080/; then
+                            echo "engine is up"; exit 0
+                        fi
+                        sleep 2
+                    done
+                    docker logs engine-smoke
+                    exit 1
+                '''
+            }
+            post {
+                always { sh 'docker rm -f engine-smoke >/dev/null 2>&1 || true' }
+            }
+        }
+
+        stage('Publish') {
+            when {
+                allOf {
+                    environment name: 'ENGINE_CHANGED', value: 'true'
+                    branch 'main'
+                }
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.DOCKERHUB,
+                                                  usernameVariable: 'DH_USER',
+                                                  passwordVariable: 'DH_TOKEN')]) {
+                    sh '''
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+                        docker push "$IMAGE:$VERSION"
+                        docker push "$IMAGE:latest"
+                    '''
+                }
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh '''
+                        # The CLI pipeline may have created this tag already.
+                        git tag --points-at HEAD | grep -qx "v$VERSION" || git tag -a "v$VERSION" -m "Release $VERSION"
+                        git push "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" "v$VERSION"
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always { sh 'docker logout || true' }
+    }
+}
