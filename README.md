@@ -5,6 +5,8 @@
 **License:** Dual (Community Edition | Commercial Edition)  
 **Website:** [seyoawe.dev](https://seyoawe.dev) *(Coming soon)*
 
+> **DevOps lifecycle:** containers, Kubernetes, CI/CD with Jenkins, version coupling and AWS deployment with Terraform and Ansible are described in [docs/devops.md](docs/devops.md).
+
 ---
 
 ## 🚀 What is SeyoAWE?
