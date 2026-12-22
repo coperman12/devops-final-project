@@ -24,7 +24,7 @@ and the Kubernetes node that runs the engine.
 
 ```
  developer ── git push ──> GitHub (main)
-                              │  pollSCM (every 5 min)
+                              │  webhook (polling as fallback)
                               v
  ┌──────────────────── AWS VPC 10.20.0.0/16 ─────────────────────┐
  │                                                               │
@@ -48,7 +48,7 @@ Two Terraform stacks keep the platform apart from the application:
 
 | Stack | Created by | State | Resources |
 |---|---|---|---|
-| `terraform/bootstrap` | `scripts/bootstrap.sh`, once, from a workstation | local | VPC, subnet, internet gateway, S3 state bucket, IAM role for Jenkins, Jenkins EC2 + Elastic IP, admin password in SSM |
+| `terraform/bootstrap` | `scripts/bootstrap.sh`, from a workstation | local | VPC, subnet, internet gateway, S3 state bucket, IAM role for Jenkins, Jenkins EC2 + Elastic IP, admin password in SSM |
 | `terraform/app` | the `seyoawe-cd` pipeline | S3 (`app/terraform.tfstate`, native lock file) | k3s EC2 + Elastic IP, its security group and SSH key |
 
 Jenkins gets AWS access from its instance IAM role, so no AWS keys are stored
@@ -67,7 +67,7 @@ jenkins/scripts/   versioning and release helpers used by the pipelines
 jenkins/image/     Jenkins server image: plugins, tools, JCasC (casc.yaml)
 terraform/         bootstrap/ (platform) and app/ (k3s node)
 ansible/           jenkins.yml (Jenkins server), site.yml (k3s + deploy)
-scripts/           bootstrap.sh
+scripts/           bootstrap.sh, destroy.sh (and common.sh, shared helpers)
 ```
 
 ## Engine container
@@ -168,7 +168,8 @@ A promoted CLI binary still reports the version it was built with
 
 ## CI pipelines
 
-Both pipelines poll `main` every 5 minutes.
+Both pipelines start on a GitHub push webhook to `main`, and also poll every
+5 minutes in case a webhook is missed.
 
 **`seyoawe-engine`** (`jenkins/Jenkinsfile.engine`)
 
@@ -219,7 +220,9 @@ what happened: `built`, `promoted from <version>` or `no component changed`.
 7. Verify: call the engine and Grafana from Jenkins over the private IP and
    print the public URLs.
 
-The k3s node accepts SSH only from the Jenkins security group. The engine,
+Jenkins port 8080 is open to the admin IP and to the GitHub webhook address
+ranges (read from `api.github.com/meta`). The k3s node accepts SSH only from
+the Jenkins security group. The engine,
 Prometheus and Grafana ports (`30080`, `30090`, `30300`) are open to Jenkins
 and to the admin IP only.
 
@@ -287,31 +290,53 @@ k3s kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}
 
 ## Setting up the platform
 
+The environment is built from git with one command and torn down with
+another, so it can be destroyed at the end of every working day.
+
 Requirements on the workstation: AWS CLI with credentials for the account,
 Terraform >= 1.10, Ansible, Python 3.
 
 ```bash
-AWS_REGION=eu-central-1 scripts/bootstrap.sh
+AWS_REGION=eu-central-1 scripts/bootstrap.sh      # bring everything up
+AWS_REGION=eu-central-1 scripts/destroy.sh        # tear everything down
 ```
 
-The script:
+`scripts/bootstrap.sh [--yes] [--wait]`:
 
 1. Asks once for a GitHub token (repo scope) and a Docker Hub access token, and
-   stores them in SSM Parameter Store as SecureString.
-2. Applies `terraform/bootstrap` (asks for confirmation).
+   stores them in SSM Parameter Store as SecureString. It also generates the
+   webhook secret on the first run.
+2. Applies `terraform/bootstrap` (asks for confirmation unless `--yes`).
 3. Runs `ansible/jenkins.yml`:
    - Install Docker on the Jenkins host.
    - Build the Jenkins image from `jenkins/image/`.
    - Start Jenkins with the secrets in a root-only env file.
-4. Prints the Jenkins URL, and the command that reads the admin password from
-   SSM.
+4. Creates the GitHub push webhook to the new Jenkins, and removes webhooks
+   of earlier servers.
+5. Starts `seyoawe-cd` (`ACTION=deploy`, `AUTO_APPROVE=true`). Jenkins
+   creates the k3s node and deploys the latest release with the monitoring
+   stack. With `--wait`, the script waits and reports the result.
 
-Jenkins is configured with JCasC (`jenkins/image/casc.yaml`). The jobs, the
-credentials, the admin user and the global variables (`TF_STATE_BUCKET`,
-`AWS_REGION`) are created at start-up, so there is nothing to set up by hand.
+Jenkins is configured with JCasC (`jenkins/image/casc.yaml`). The jobs, their
+triggers and parameters, the credentials, the admin user and the global
+variables (`TF_STATE_BUCKET`, `AWS_REGION`) are created at start-up. A new
+Jenkins starts the CI jobs by itself, and every push to `main` reaches it
+through the webhook. Polling every 5 minutes is kept as a fallback.
 
-Running the script again is safe: existing secrets are kept, and Terraform and
-Ansible only apply what changed.
+`scripts/destroy.sh [--yes]` removes things in the safe order:
+
+1. The k3s node, through `seyoawe-cd` with `ACTION=destroy`. If Jenkins does
+   not answer, the script runs the same Terraform destroy locally with the
+   state in S3. This must come first: the state lives in the bucket of the
+   platform stack.
+2. The GitHub webhook.
+3. The platform stack: Jenkins, network, state bucket and IAM role.
+
+The tokens and the webhook secret stay in SSM, and the images and releases
+stay on Docker Hub and GitHub, so `bootstrap.sh` can rebuild everything.
+
+Running `bootstrap.sh` again on a running environment is safe: existing
+secrets are kept, and Terraform and Ansible only apply what changed.
 
 ## Day-to-day operations
 
@@ -323,28 +348,15 @@ aws ssm get-parameter --name /seyoawe/jenkins/admin-password \
 ```
 
 Deploy a specific version: run `seyoawe-cd` with `ACTION=deploy` and
-`VERSION=0.3.2`.
-
-Pause the environment without losing anything: stop both instances. The
-Elastic IPs keep the addresses, and Jenkins and k3s start again on boot.
-
-```bash
-ids=$(aws ec2 describe-instances \
-  --filters "Name=tag:Name,Values=seyoawe-*" "Name=instance-state-name,Values=running" \
-  --query "Reservations[].Instances[].InstanceId" --output text)
-aws ec2 stop-instances --instance-ids $ids    # later: start-instances
-```
-
-Remove everything:
-
-1. Run `seyoawe-cd` with `ACTION=destroy`.
-2. Run `terraform -chdir=terraform/bootstrap destroy`.
+`VERSION=0.3.2`. A manual run waits for approval of the Terraform plan unless
+`AUTO_APPROVE` is set.
 
 ## Secrets
 
 | Secret | Where it lives |
 |---|---|
 | GitHub token, Docker Hub token | SSM `/seyoawe/github/token`, `/seyoawe/dockerhub/token` |
+| GitHub webhook secret | SSM `/seyoawe/github/webhook-secret` (generated by `bootstrap.sh`); Jenkins checks the signature of every webhook call |
 | Jenkins admin password | SSM `/seyoawe/jenkins/admin-password` (generated by Terraform) |
 | AWS access for Jenkins | instance IAM role, no keys |
 | Grafana admin password | Kubernetes Secret `monitoring/grafana-admin`, generated by Ansible on the first deploy |

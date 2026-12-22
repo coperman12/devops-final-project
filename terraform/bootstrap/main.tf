@@ -10,8 +10,14 @@ data "http" "my_ip" {
   url = "https://checkip.amazonaws.com"
 }
 
+# Source addresses of GitHub webhooks (IPv4 only; the subnet has no IPv6).
+data "http" "github_meta" {
+  url = "https://api.github.com/meta"
+}
+
 locals {
-  admin_cidr = var.admin_cidr != "" ? var.admin_cidr : "${chomp(data.http.my_ip.response_body)}/32"
+  github_hook_cidrs = [for c in jsondecode(data.http.github_meta.response_body).hooks : c if !strcontains(c, ":")]
+  admin_cidr        = var.admin_cidr != "" ? var.admin_cidr : "${chomp(data.http.my_ip.response_body)}/32"
 }
 
 data "aws_availability_zones" "available" {
@@ -175,6 +181,14 @@ resource "aws_security_group" "jenkins" {
     to_port     = 8080
     protocol    = "tcp"
     cidr_blocks = [local.admin_cidr]
+  }
+
+  ingress {
+    description = "GitHub push webhooks"
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    cidr_blocks = local.github_hook_cidrs
   }
 
   egress {

@@ -52,6 +52,7 @@
           JENKINS_ADMIN_PASSWORD={{ lookup('env', 'JENKINS_ADMIN_PASSWORD') }}
           GITHUB_TOKEN={{ lookup('env', 'GITHUB_TOKEN') }}
           DOCKERHUB_TOKEN={{ lookup('env', 'DOCKERHUB_TOKEN') }}
+          GITHUB_WEBHOOK_SECRET={{ lookup('env', 'GITHUB_WEBHOOK_SECRET') }}
           TF_STATE_BUCKET={{ lookup('env', 'TF_STATE_BUCKET') }}
           AWS_REGION={{ lookup('env', 'AWS_REGION') }}
           ADMIN_CIDR={{ lookup('env', 'ADMIN_CIDR') }}

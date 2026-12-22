@@ -23,6 +23,7 @@ RUN jenkins-plugin-cli --plugins \
     configuration-as-code \
     job-dsl \
     git \
+    github \
     workflow-aggregator \
     credentials-binding \
     timestamper \

@@ -39,13 +39,29 @@ credentials:
               description: "Docker Hub access token"
               username: coperman
               password: ${DOCKERHUB_TOKEN:-}
+          - string:
+              scope: GLOBAL
+              id: github-webhook-secret
+              description: "Shared secret of the GitHub push webhook"
+              secret: ${GITHUB_WEBHOOK_SECRET:-}
 
 unclassified:
   location:
     url: ${JENKINS_PUBLIC_URL:-http://localhost:8080/}
+  # GitHub calls <url>/github-webhook/ on every push (created by
+  # scripts/bootstrap.sh); the signature is checked with the shared secret.
+  gitHubPluginConfig:
+    hookUrl: ${JENKINS_PUBLIC_URL:-http://localhost:8080/}github-webhook/
+    hookSecretConfigs:
+      - credentialsId: github-webhook-secret
 
 jobs:
   # No ${...} in the script: JCasC would read it as an environment variable.
+  #
+  # Triggers and parameters are set here and not only in the Jenkinsfiles:
+  # Jenkins reads a Jenkinsfile's triggers/parameters only after its first
+  # run, and a new server must start the CI and accept a CD request at once.
+  # The Jenkinsfiles declare the same values, so a run does not change them.
   - script: >
       ['engine', 'cli', 'cd'].each { name ->
         pipelineJob('seyoawe-' + name) {
@@ -61,6 +77,24 @@ jobs:
                 }
               }
               scriptPath('jenkins/Jenkinsfile.' + name)
+            }
+          }
+          if (name == 'cd') {
+            parameters {
+              choiceParam('ACTION', ['deploy', 'destroy'], 'deploy or tear the k3s node down')
+              stringParam('VERSION', '', 'Engine version, e.g. 0.3.2 (empty = latest release)')
+              booleanParam('AUTO_APPROVE', false, 'Apply the Terraform plan without asking')
+            }
+          } else {
+            properties {
+              pipelineTriggers {
+                triggers {
+                  githubPush()
+                  pollSCM {
+                    scmpoll_spec('H/5 * * * *')
+                  }
+                }
+              }
             }
           }
         }

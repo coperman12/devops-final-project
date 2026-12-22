@@ -11,8 +11,10 @@
 pipeline {
     agent any
 
-    // Local Jenkins cannot receive GitHub webhooks, so poll the repo instead.
+    // Same triggers as the job definition in jenkins/image/casc.yaml:
+    // the GitHub push webhook, with polling as a fallback.
     triggers {
+        githubPush()
         pollSCM('H/5 * * * *')
     }
 
