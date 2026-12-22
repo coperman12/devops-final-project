@@ -117,7 +117,7 @@ pipeline {
             when {
                 allOf {
                     environment name: 'ENGINE_CHANGED', value: 'true'
-                    branch 'main'
+                    expression { env.GIT_BRANCH in ['origin/main', 'main'] }
                 }
             }
             steps {
