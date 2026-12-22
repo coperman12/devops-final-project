@@ -13,9 +13,13 @@ json_get() { python3 -c "import sys, json; print(json.load(sys.stdin).get('$1', 
 
 release_id=$(curl -s "${auth[@]}" "${api}/releases/tags/v${version}" | json_get id)
 if [ -z "$release_id" ]; then
-  release_id=$(curl -s -f "${auth[@]}" -X POST "${api}/releases" \
+  release_id=$(curl -s "${auth[@]}" -X POST "${api}/releases" \
     -d "{\"tag_name\": \"v${version}\", \"name\": \"v${version}\"}" | json_get id)
-  echo "created release v${version}"
+  # Both pipelines may race to create it: if creation failed, read it again.
+  if [ -z "$release_id" ]; then
+    release_id=$(curl -s -f "${auth[@]}" "${api}/releases/tags/v${version}" | json_get id)
+  fi
+  echo "release v${version}: id ${release_id}"
 fi
 
 for file in "$@"; do

@@ -1,5 +1,12 @@
 // CI pipeline for the SeyoAWE engine.
-// Lint -> validate -> build image -> smoke test -> tag -> push to Docker Hub.
+//
+// Version coupling (shared with Jenkinsfile.cli):
+//   * jenkins/scripts/changes.sh compares engine and CLI sources with the
+//     previous release; jenkins/scripts/next_version.sh gives the version.
+//     Both are deterministic, so the two pipelines always agree.
+//   * engine changed      -> lint, validate, build, smoke test, push VERSION
+//   * only the CLI changed -> no rebuild: promote image PREV_VERSION to VERSION
+//   * nothing changed      -> no release
 pipeline {
     agent any
 
@@ -11,22 +18,32 @@ pipeline {
     environment {
         IMAGE = 'coperman/seyoawe-engine'
         DOCKERHUB = 'dockerhub-credentials'   // username + access token
-        GITHUB = 'github-credentials'         // used to push the release tag
+        GITHUB = 'github-credentials'         // tag fetch and push
+        REPO_URL = 'github.com/coperman12/devops-final-project.git'
         VENV = "${WORKSPACE}/.venv"
     }
 
     stages {
         stage('Detect changes') {
             steps {
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh 'git fetch --force "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
+                }
                 script {
-                    // Skip the build when nothing the engine image depends on changed.
-                    def paths = ['engine/', 'docker/Dockerfile.engine', 'jenkins/Jenkinsfile.engine']
-                    def base = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD~1'
-                    def changed = sh(
-                        script: "git diff --name-only ${base} HEAD -- ${paths.join(' ')} | wc -l",
-                        returnStdout: true).trim().toInteger()
-                    env.ENGINE_CHANGED = (changed > 0 || !env.GIT_PREVIOUS_SUCCESSFUL_COMMIT) ? 'true' : 'false'
-                    echo "Engine changed: ${env.ENGINE_CHANGED}"
+                    sh(script: 'jenkins/scripts/changes.sh', returnStdout: true).trim().split('\n').each { line ->
+                        def (key, value) = line.tokenize('=') + ['']
+                        env."${key}" = value
+                    }
+                    echo "previous=${env.PREV_VERSION} engine=${env.ENGINE_CHANGED} cli=${env.CLI_CHANGED} release=${env.RELEASE}"
+                    if (env.RELEASE == 'true') {
+                        env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
+                        currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"
+                        currentBuild.description = env.ENGINE_CHANGED == 'true' ? 'built' : "promoted from ${env.PREV_VERSION}"
+                    } else {
+                        currentBuild.description = 'no component changed'
+                    }
                 }
             }
         }
@@ -63,31 +80,10 @@ pipeline {
             }
         }
 
-        stage('Version') {
-            when { environment name: 'ENGINE_CHANGED', value: 'true' }
-            steps {
-                script {
-                    // The repo is private, so fetching tags needs the GitHub credential.
-                    withCredentials([usernamePassword(credentialsId: env.GITHUB,
-                                                      usernameVariable: 'GH_USER',
-                                                      passwordVariable: 'GH_TOKEN')]) {
-                        sh '''
-                            git fetch --force \
-                                "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" \
-                                "+refs/tags/*:refs/tags/*"
-                        '''
-                    }
-                    env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
-                    currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"
-                    echo "Version: ${env.VERSION}"
-                }
-            }
-        }
-
         stage('Build image') {
             when { environment name: 'ENGINE_CHANGED', value: 'true' }
             steps {
-                sh 'docker build -f docker/Dockerfile.engine -t "$IMAGE:$VERSION" .'
+                sh 'docker build -f docker/Dockerfile.engine --build-arg VERSION="$VERSION" -t "$IMAGE:$VERSION" .'
             }
         }
 
@@ -116,7 +112,7 @@ pipeline {
         stage('Publish') {
             when {
                 allOf {
-                    environment name: 'ENGINE_CHANGED', value: 'true'
+                    environment name: 'RELEASE', value: 'true'
                     expression { env.GIT_BRANCH in ['origin/main', 'main'] }
                 }
             }
@@ -126,6 +122,12 @@ pipeline {
                                                   passwordVariable: 'DH_TOKEN')]) {
                     sh '''
                         echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        if [ "$ENGINE_CHANGED" != true ]; then
+                            # Unchanged engine: reuse the previous image under the new version.
+                            docker pull --platform linux/amd64 "$IMAGE:$PREV_VERSION"
+                            docker tag "$IMAGE:$PREV_VERSION" "$IMAGE:$VERSION"
+                            echo "promoted $IMAGE $PREV_VERSION -> $VERSION (no rebuild)"
+                        fi
                         docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
                         docker push "$IMAGE:$VERSION"
                         docker push "$IMAGE:latest"
@@ -137,7 +139,7 @@ pipeline {
                     sh '''
                         # Lightweight tag (needs no git identity). The CLI pipeline may have created it already.
                         git tag --points-at HEAD | grep -qx "v$VERSION" || git tag "v$VERSION"
-                        git push "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" "v$VERSION"
+                        git push "https://$GH_USER:$GH_TOKEN@$REPO_URL" "v$VERSION"
                     '''
                 }
             }

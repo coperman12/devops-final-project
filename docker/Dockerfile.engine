@@ -3,6 +3,12 @@
 # pinned to linux/amd64 (it runs under emulation on Apple Silicon).
 FROM --platform=linux/amd64 debian:bookworm-slim
 
+# Set by the pipeline from the shared release version.
+ARG VERSION=0.0.0-dev
+LABEL org.opencontainers.image.title="seyoawe-engine" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/coperman12/devops-final-project"
+
 # The engine imports GitPython at startup and needs the git binary.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates curl \

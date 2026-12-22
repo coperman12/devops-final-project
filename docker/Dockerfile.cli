@@ -3,7 +3,10 @@
 # The pipeline extracts /src/dist/sawectl from this image as the artifact.
 FROM --platform=linux/amd64 python:3.12-slim
 
+# Set by the pipeline from the shared release version.
 ARG VERSION=0.0.0-dev
+LABEL org.opencontainers.image.title="sawectl-build" \
+      org.opencontainers.image.version="${VERSION}"
 
 # PyInstaller needs objdump (binutils) on Linux.
 RUN apt-get update \
