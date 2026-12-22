@@ -37,7 +37,7 @@ pipeline {
                 withCredentials([usernamePassword(credentialsId: env.GITHUB,
                                                   usernameVariable: 'GH_USER',
                                                   passwordVariable: 'GH_TOKEN')]) {
-                    sh 'git fetch --force "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
+                    sh 'git fetch --force --prune "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
                 }
                 script {
                     env.VERSION = params.VERSION?.trim() ?:

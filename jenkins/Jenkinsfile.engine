@@ -36,7 +36,7 @@ pipeline {
                 withCredentials([usernamePassword(credentialsId: env.GITHUB,
                                                   usernameVariable: 'GH_USER',
                                                   passwordVariable: 'GH_TOKEN')]) {
-                    sh 'git fetch --force "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
+                    sh 'git fetch --force --prune "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
                 }
                 script {
                     sh(script: 'jenkins/scripts/changes.sh', returnStdout: true).trim().split('\n').each { line ->
@@ -145,11 +145,7 @@ pipeline {
                 withCredentials([usernamePassword(credentialsId: env.GITHUB,
                                                   usernameVariable: 'GH_USER',
                                                   passwordVariable: 'GH_TOKEN')]) {
-                    sh '''
-                        # Lightweight tag (needs no git identity). The CLI pipeline may have created it already.
-                        git tag --points-at HEAD | grep -qx "v$VERSION" || git tag "v$VERSION"
-                        git push "https://$GH_USER:$GH_TOKEN@$REPO_URL" "v$VERSION"
-                    '''
+                    sh 'jenkins/scripts/push_tag.sh "$VERSION"'
                 }
             }
         }
