@@ -20,10 +20,13 @@ param() {
 ensure_secret() { # name prompt
   if [ -z "$(param "$1")" ]; then
     read -rsp "$2: " value; echo
+    # The value goes through a private temp file, never the command line.
+    tmp=$(mktemp); chmod 600 "$tmp"
     NAME="$1" VALUE="$value" python3 -c 'import json, os
 print(json.dumps({"Name": os.environ["NAME"], "Type": "SecureString",
-                  "Value": os.environ["VALUE"], "Overwrite": True}))' \
-      | aws ssm put-parameter --cli-input-json file:///dev/stdin > /dev/null
+                  "Value": os.environ["VALUE"], "Overwrite": True}))' > "$tmp"
+    aws ssm put-parameter --cli-input-json "file://$tmp" > /dev/null
+    rm -f "$tmp"
     echo "    stored $1"
   fi
 }
