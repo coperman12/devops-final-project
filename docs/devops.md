@@ -411,7 +411,9 @@ git-ignored.
 ## Design notes
 
 - **One version for both components.** The tag is created by whichever pipeline
-  publishes first; the other one finds it on HEAD and reuses it.
+  publishes first; the other one finds it on HEAD and reuses it. When both run
+  on the same push, `jenkins/scripts/push_tag.sh` accepts a tag that the other
+  pipeline already pushed to the same commit.
 - **Changes are compared with the last release, not the last build.** Re-running
   a pipeline on the same commit gives the same answer.
 - **StatefulSet instead of Deployment.** The engine keeps workflow state on disk,
