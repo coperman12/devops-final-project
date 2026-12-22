@@ -1,0 +1,31 @@
+# Builds sawectl as a single Linux x86-64 executable with PyInstaller,
+# the same form as the upstream binaries in cli/binaries/.
+# The pipeline extracts /src/dist/sawectl from this image as the artifact.
+FROM --platform=linux/amd64 python:3.12-slim
+
+ARG VERSION=0.0.0-dev
+
+# PyInstaller needs objdump (binutils) on Linux.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends binutils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY cli/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt pyinstaller
+
+COPY cli/sawectl.py cli/dsl.schema.json cli/module.schema.json ./
+
+# Stamp the release version into the CLI, then bundle the schemas next to it.
+RUN sed -i "s/^VERSION = .*/VERSION = \"${VERSION}\"/" sawectl.py \
+    && pyinstaller --onefile --name sawectl \
+        --add-data dsl.schema.json:. \
+        --add-data module.schema.json:. \
+        sawectl.py
+
+# Smoke test the packaged binary against the engine's modules and a sample.
+COPY engine/modules /check/modules
+COPY engine/workflows/samples/command_and_slack.yaml /check/sample.yaml
+RUN test "$(./dist/sawectl --version)" = "${VERSION}" \
+    && ./dist/sawectl validate-modules --modules /check/modules \
+    && ./dist/sawectl validate-workflow --workflow /check/sample.yaml --modules /check/modules

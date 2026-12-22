@@ -1,5 +1,8 @@
 .git
 **/.DS_Store
+**/__pycache__
+**/.pytest_cache
 engine/seyoawe.macos.arm
-cli
+cli/binaries
+cli/tests
 docs

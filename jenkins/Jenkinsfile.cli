@@ -1,0 +1,109 @@
+// CI pipeline for the sawectl CLI.
+// Unit tests -> package (single binary) -> tag -> publish to GitHub Releases.
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        GITHUB = 'github-credentials'
+        VENV = "${WORKSPACE}/.venv"
+    }
+
+    stages {
+        stage('Detect changes') {
+            steps {
+                script {
+                    def paths = ['cli/', 'docker/Dockerfile.cli', 'jenkins/Jenkinsfile.cli']
+                    def base = env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: 'HEAD~1'
+                    def changed = sh(
+                        script: "git diff --name-only ${base} HEAD -- ${paths.join(' ')} | wc -l",
+                        returnStdout: true).trim().toInteger()
+                    env.CLI_CHANGED = (changed > 0 || !env.GIT_PREVIOUS_SUCCESSFUL_COMMIT) ? 'true' : 'false'
+                    echo "CLI changed: ${env.CLI_CHANGED}"
+                }
+            }
+        }
+
+        stage('Unit tests') {
+            when { environment name: 'CLI_CHANGED', value: 'true' }
+            steps {
+                sh '''
+                    python3 -m venv "$VENV"
+                    "$VENV/bin/pip" install -q -r cli/requirements.txt pytest flake8
+                    "$VENV/bin/flake8" --select=E9,F63,F7,F82 cli
+                    "$VENV/bin/python" -m pytest cli/tests --junitxml=reports/cli-tests.xml
+                '''
+            }
+            post {
+                always { junit allowEmptyResults: true, testResults: 'reports/cli-tests.xml' }
+            }
+        }
+
+        stage('Version') {
+            when { environment name: 'CLI_CHANGED', value: 'true' }
+            steps {
+                script {
+                    withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                      usernameVariable: 'GH_USER',
+                                                      passwordVariable: 'GH_TOKEN')]) {
+                        sh '''
+                            git fetch --force \
+                                "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" \
+                                "+refs/tags/*:refs/tags/*"
+                        '''
+                    }
+                    env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"
+                    echo "Version: ${env.VERSION}"
+                }
+            }
+        }
+
+        stage('Package') {
+            when { environment name: 'CLI_CHANGED', value: 'true' }
+            steps {
+                // The Dockerfile builds the binary and smoke tests it
+                // (--version, validate-modules, validate-workflow).
+                sh '''
+                    docker build -f docker/Dockerfile.cli --build-arg VERSION="$VERSION" \
+                        -t "sawectl-build:$VERSION" .
+                    mkdir -p dist
+                    cid=$(docker create "sawectl-build:$VERSION")
+                    docker cp "$cid:/src/dist/sawectl" "dist/sawectl-$VERSION-linux-amd64"
+                    docker rm "$cid"
+                    cd dist && sha256sum "sawectl-$VERSION-linux-amd64" > "sawectl-$VERSION-linux-amd64.sha256"
+                '''
+                archiveArtifacts artifacts: 'dist/*', fingerprint: true
+            }
+        }
+
+        stage('Publish') {
+            when {
+                allOf {
+                    environment name: 'CLI_CHANGED', value: 'true'
+                    expression { env.GIT_BRANCH in ['origin/main', 'main'] }
+                }
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh '''
+                        # Lightweight tag (needs no git identity). The engine pipeline may have created it already.
+                        git tag --points-at HEAD | grep -qx "v$VERSION" || git tag "v$VERSION"
+                        git push "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" "v$VERSION"
+                        jenkins/scripts/github_release.sh "$VERSION" dist/sawectl-*
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always { sh 'docker image rm "sawectl-build:$VERSION" >/dev/null 2>&1 || true' }
+    }
+}

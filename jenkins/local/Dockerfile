@@ -15,7 +15,8 @@ RUN jenkins-plugin-cli --plugins \
     git \
     workflow-aggregator \
     credentials-binding \
-    timestamper
+    timestamper \
+    junit
 
 ENV JAVA_OPTS="-Djenkins.install.runSetupWizard=false"
 COPY casc.yaml /usr/share/jenkins/ref/casc.yaml

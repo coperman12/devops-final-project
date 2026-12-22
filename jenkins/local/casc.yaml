@@ -34,3 +34,20 @@ jobs:
           }
         }
       }
+  - script: >
+      pipelineJob('seyoawe-cli') {
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/coperman12/devops-final-project.git')
+                  credentials('github-credentials')
+                }
+                branch('*/main')
+              }
+            }
+            scriptPath('jenkins/Jenkinsfile.cli')
+          }
+        }
+      }
