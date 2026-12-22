@@ -36,6 +36,6 @@ else
 fi
 
 if [ "${1:-}" = "--tag" ]; then
-  git tag -a "v${next}" -m "Release ${next}"
+  git tag "v${next}"
 fi
 echo "$next"

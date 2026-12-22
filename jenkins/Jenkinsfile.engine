@@ -135,8 +135,8 @@ pipeline {
                                                   usernameVariable: 'GH_USER',
                                                   passwordVariable: 'GH_TOKEN')]) {
                     sh '''
-                        # The CLI pipeline may have created this tag already.
-                        git tag --points-at HEAD | grep -qx "v$VERSION" || git tag -a "v$VERSION" -m "Release $VERSION"
+                        # Lightweight tag (needs no git identity). The CLI pipeline may have created it already.
+                        git tag --points-at HEAD | grep -qx "v$VERSION" || git tag "v$VERSION"
                         git push "https://$GH_USER:$GH_TOKEN@github.com/coperman12/devops-final-project.git" "v$VERSION"
                     '''
                 }
