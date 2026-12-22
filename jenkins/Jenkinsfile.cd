@@ -1,0 +1,126 @@
+// CD pipeline: provision AWS with Terraform, configure with Ansible,
+// deploy the engine to Kubernetes (k3s) at a released version.
+//
+// Parameters:
+//   ACTION        deploy | destroy
+//   VERSION       release to deploy (empty = latest release tag)
+//   AUTO_APPROVE  skip the manual approval of the Terraform plan
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ACTION', choices: ['deploy', 'destroy'], description: 'deploy or tear everything down')
+        string(name: 'VERSION', defaultValue: '', description: 'Engine version, e.g. 0.3.2 (empty = latest release)')
+        booleanParam(name: 'AUTO_APPROVE', defaultValue: false, description: 'Apply the Terraform plan without asking')
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        AWS = 'aws-credentials'               // access key id + secret key
+        GITHUB = 'github-credentials'
+        REPO_URL = 'github.com/coperman12/devops-final-project.git'
+        IMAGE = 'coperman/seyoawe-engine'
+        // Terraform state survives workspace cleanups.
+        TF_STATE = '/var/jenkins_home/tfstate/seyoawe.tfstate'
+        TF_IN_AUTOMATION = 'true'
+    }
+
+    stages {
+        stage('Resolve version') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh 'git fetch --force "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
+                }
+                script {
+                    env.VERSION = params.VERSION?.trim() ?:
+                        sh(script: "git tag --list 'v*' | sort -V | tail -n1 | sed 's/^v//'", returnStdout: true).trim()
+                    if (!env.VERSION) { error 'No release found' }
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} deploy v${env.VERSION}"
+                }
+                // Fail early if the image for this version was never published.
+                sh 'docker manifest inspect "$IMAGE:$VERSION" > /dev/null'
+            }
+        }
+
+        stage('Terraform plan') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.AWS,
+                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
+                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    dir('terraform') {
+                        sh '''
+                            mkdir -p "$(dirname "$TF_STATE")"
+                            terraform init -input=false -backend-config="path=$TF_STATE"
+                            if [ "$ACTION" = destroy ]; then
+                                terraform plan -input=false -destroy -out=tf.plan
+                            else
+                                terraform plan -input=false -out=tf.plan
+                            fi
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Approve') {
+            when { expression { !params.AUTO_APPROVE } }
+            steps {
+                input message: "Apply the Terraform plan (${params.ACTION})?", ok: 'Apply'
+            }
+        }
+
+        stage('Terraform apply') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.AWS,
+                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
+                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    dir('terraform') {
+                        sh 'terraform apply -input=false tf.plan'
+                    }
+                }
+            }
+        }
+
+        stage('Ansible: k3s + deploy') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                dir('ansible') {
+                    sh 'ansible-playbook site.yml -e engine_version="$VERSION"'
+                }
+            }
+        }
+
+        stage('Verify from outside') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                dir('terraform') {
+                    sh '''
+                        url=$(terraform output -raw engine_url)
+                        code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" "$url/")
+                        echo "engine at $url answered HTTP $code"
+                        [ "$code" = 200 ] || [ "$code" = 404 ]
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                if (params.ACTION == 'deploy') {
+                    currentBuild.description = "engine v${env.VERSION} on AWS"
+                } else {
+                    currentBuild.description = 'infrastructure destroyed'
+                }
+            }
+        }
+    }
+}

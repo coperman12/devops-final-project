@@ -175,3 +175,11 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Terraform / Ansible (generated, may hold secrets)
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/.ssh/
+terraform/*.tfplan
+ansible/inventory.ini

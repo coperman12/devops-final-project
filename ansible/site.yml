@@ -1,0 +1,100 @@
+# Configures the EC2 node created by Terraform and deploys the engine.
+#   1. install k3s (single-node Kubernetes)
+#   2. apply the k8s manifests with the requested engine version
+#   3. wait for the rollout and check the API answers
+#
+# Usage: ansible-playbook site.yml -e engine_version=0.3.2
+- name: Install k3s
+  hosts: k3s
+  become: true
+  gather_facts: false
+  vars:
+    k3s_channel: stable
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Install k3s
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -sfL https://get.k3s.io | \
+          INSTALL_K3S_CHANNEL="{{ k3s_channel }}" sh -s - \
+            --write-kubeconfig-mode 644 \
+            --tls-san {{ inventory_hostname }}
+      args:
+        executable: /bin/bash
+        creates: /usr/local/bin/k3s
+
+    - name: Wait for the node to be Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+      changed_when: false
+
+- name: Deploy SeyoAWE engine
+  hosts: k3s
+  become: true
+  vars:
+    engine_image: coperman/seyoawe-engine
+    engine_node_port: 30080
+    k8s_dir: /opt/seyoawe/k8s
+  tasks:
+    - name: Require a version
+      ansible.builtin.assert:
+        that: engine_version is defined and engine_version | length > 0
+        fail_msg: "pass -e engine_version=X.Y.Z"
+
+    - name: Create manifest directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ k8s_dir }}/base"
+        - "{{ k8s_dir }}/aws"
+
+    - name: Copy base manifests
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../k8s/"
+        dest: "{{ k8s_dir }}/base/"
+        mode: "0644"
+
+    - name: Render AWS overlay
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ k8s_dir }}/aws/{{ item }}"
+        mode: "0644"
+      loop:
+        - kustomization.yaml
+        - service-nodeport.yaml
+
+    - name: Apply manifests
+      ansible.builtin.command: k3s kubectl apply -k {{ k8s_dir }}/aws
+      register: apply
+      changed_when: "'configured' in apply.stdout or 'created' in apply.stdout"
+
+    - name: Wait for the rollout
+      ansible.builtin.command: k3s kubectl -n seyoawe rollout status statefulset/seyoawe-engine --timeout=300s
+      changed_when: false
+
+    - name: Check the engine API answers (any HTTP status means it is up)
+      ansible.builtin.uri:
+        url: "http://localhost:{{ engine_node_port }}/"
+        status_code: [200, 404]
+      register: api
+      retries: 10
+      delay: 5
+      until: api is succeeded
+
+    - name: Show deployed image
+      ansible.builtin.command: >
+        k3s kubectl -n seyoawe get statefulset seyoawe-engine
+        -o jsonpath={.spec.template.spec.containers[0].image}
+      register: image
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "deployed {{ image.stdout }}"
