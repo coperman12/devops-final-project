@@ -1,0 +1,36 @@
+# Jenkins Configuration as Code for the local test instance.
+jenkins:
+  systemMessage: "Local Jenkins for devops-final-project"
+  numExecutors: 2
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          password: ${JENKINS_ADMIN_PASSWORD}
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+unclassified:
+  location:
+    url: http://localhost:8090/
+
+jobs:
+  - script: >
+      pipelineJob('seyoawe-engine') {
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/coperman12/devops-final-project.git')
+                  credentials('github-credentials')
+                }
+                branch('*/main')
+              }
+            }
+            scriptPath('jenkins/Jenkinsfile.engine')
+          }
+        }
+      }
