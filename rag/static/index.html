@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SeyoAWE troubleshooting assistant</title>
+<style>
+  :root { --fg: #111; --muted: #666; --line: #ddd; --accent: #1a7f5a; --bg: #fafafa; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: #fff; }
+  header h1 { margin: 0; font-size: 17px; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px 20px 120px; }
+  .msg { margin: 14px 0; padding: 12px 14px; border-radius: 8px; background: #fff; border: 1px solid var(--line); }
+  .msg.user { background: #eef7f2; border-color: #cfe8db; }
+  .msg .text { white-space: pre-wrap; }
+  .msg.error { border-color: #e2a3a3; background: #fdf1f1; }
+  .sources { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .sources code { background: #f1f1f1; padding: 1px 4px; border-radius: 3px; }
+  .examples button { margin: 4px 6px 0 0; border: 1px solid var(--line); background: #fff; border-radius: 14px;
+    padding: 4px 10px; font-size: 13px; cursor: pointer; }
+  form { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 12px 20px;
+    background: #fff; border-top: 1px solid var(--line); }
+  textarea { flex: 1; resize: none; height: 52px; padding: 8px 10px; font: inherit; border: 1px solid var(--line);
+    border-radius: 6px; }
+  button[type=submit] { padding: 0 18px; border: 0; border-radius: 6px; background: var(--accent); color: #fff;
+    font: inherit; cursor: pointer; }
+  button[disabled] { opacity: .5; cursor: wait; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SeyoAWE troubleshooting assistant</h1>
+  <p>Answers from the project documentation, the engine logs and the live monitoring status.</p>
+</header>
+<main id="chat">
+  <div class="msg">
+    <div class="text">Ask about a workflow run, an error in the engine logs, an alert, or how the platform works.</div>
+    <div class="examples">
+      <button type="button">Did the last hello_logger run succeed?</button>
+      <button type="button">Are there any errors in the engine logs?</button>
+      <button type="button">What does the EngineDown alert mean and what should I check?</button>
+      <button type="button">How do I deploy a specific version?</button>
+    </div>
+  </div>
+</main>
+<form id="ask">
+  <textarea id="question" placeholder="Ask a question (Enter to send, Shift+Enter for a new line)" required></textarea>
+  <button type="submit">Ask</button>
+</form>
+<script>
+  const chat = document.getElementById('chat');
+  const form = document.getElementById('ask');
+  const input = document.getElementById('question');
+  const button = form.querySelector('button[type=submit]');
+
+  // Every value is written with textContent: answers and log lines are never parsed as HTML.
+  function add(kind, text, sources) {
+    const msg = document.createElement('div');
+    msg.className = 'msg ' + kind;
+    const body = document.createElement('div');
+    body.className = 'text';
+    body.textContent = text;
+    msg.appendChild(body);
+    if (sources && sources.length) {
+      const list = document.createElement('div');
+      list.className = 'sources';
+      list.append('Sources: ');
+      sources.forEach((s, i) => {
+        const code = document.createElement('code');
+        code.textContent = s.source + ' (' + s.ref + ')';
+        list.append(code, i < sources.length - 1 ? ' ' : '');
+      });
+      msg.appendChild(list);
+    }
+    chat.appendChild(msg);
+    msg.scrollIntoView({behavior: 'smooth'});
+    return msg;
+  }
+
+  async function ask(question) {
+    add('user', question);
+    const pending = add('', 'Thinking...');
+    button.disabled = true;
+    try {
+      const response = await fetch('api/ask', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({question}),
+      });
+      const data = await response.json();
+      pending.remove();
+      if (!response.ok) add('error', data.error || ('HTTP ' + response.status));
+      else add('', data.answer, data.sources);
+    } catch (error) {
+      pending.remove();
+      add('error', 'The assistant is not reachable: ' + error.message);
+    } finally {
+      button.disabled = false;
+      input.focus();
+    }
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const question = input.value.trim();
+    if (!question) return;
+    input.value = '';
+    ask(question);
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
+  });
+  document.querySelectorAll('.examples button').forEach((b) => b.addEventListener('click', () => ask(b.textContent)));
+</script>
+</body>
+</html>
