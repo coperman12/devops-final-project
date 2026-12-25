@@ -720,7 +720,7 @@
       "options": {
         "showHeader": true
       },
-      "description": "Alert rules from k8s/monitoring/config/alerts.yml that are pending or firing.",
+      "description": "Alert rules from monitoring/config/alerts.yml that are pending or firing.",
       "transformations": [
         {
           "id": "organize",

@@ -1,8 +1,10 @@
 # Configures the EC2 node created by Terraform and deploys the engine.
 #   1. install k3s (single-node Kubernetes)
-#   2. apply the k8s manifests with the requested engine version
+#   2. apply the k8s manifests; Ansible templates set the release image and
+#      add the NodePort service
 #   3. wait for the rollout and check the API answers
-#   4. deploy the monitoring stack (Prometheus, Grafana) and check its targets
+#   4. deploy the monitoring stack (Prometheus, Grafana), with its config
+#      files rendered into ConfigMaps, and check its targets
 #
 # Usage: ansible-playbook site.yml -e engine_version=0.3.2
 - name: Install k3s
@@ -76,32 +78,34 @@
         that: engine_version is defined and engine_version | length > 0
         fail_msg: "pass -e engine_version=X.Y.Z"
 
-    - name: Create manifest directories
+    - name: Create the manifest directory
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ k8s_dir }}/engine"
         state: directory
         mode: "0755"
-      loop:
-        - "{{ k8s_dir }}/base"
-        - "{{ k8s_dir }}/aws"
 
-    - name: Copy base manifests
+    - name: Copy the manifests that need no changes
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../k8s/"
-        dest: "{{ k8s_dir }}/base/"
+        src: "{{ playbook_dir }}/../k8s/{{ item }}"
+        dest: "{{ k8s_dir }}/engine/{{ item }}"
         mode: "0644"
+      loop:
+        - namespace.yaml
+        - service.yaml
 
-    - name: Render AWS overlay
+    # The StatefulSet gets the release image; the NodePort service exists only on AWS.
+    - name: Render the AWS manifests
       ansible.builtin.template:
         src: "{{ item }}.j2"
-        dest: "{{ k8s_dir }}/aws/{{ item }}"
+        dest: "{{ k8s_dir }}/engine/{{ item }}"
         mode: "0644"
       loop:
-        - kustomization.yaml
+        - statefulset.yaml
         - service-nodeport.yaml
 
+    # kubectl applies the files in name order, so the namespace comes first.
     - name: Apply manifests
-      ansible.builtin.command: k3s kubectl apply -k {{ k8s_dir }}/aws
+      ansible.builtin.command: k3s kubectl apply -f {{ k8s_dir }}/engine
       register: apply
       changed_when: "'configured' in apply.stdout or 'created' in apply.stdout"
 
@@ -133,10 +137,45 @@
   hosts: k3s
   become: true
   vars:
-    k8s_dir: /opt/seyoawe/k8s
+    monitoring_dir: /opt/seyoawe/monitoring
+    monitoring_src: "{{ playbook_dir }}/../monitoring"
     prometheus_node_port: 30090
     grafana_node_port: 30300
+    # Config files that become ConfigMaps, and the workload that reads each one.
+    monitoring_configmaps:
+      - name: prometheus-config
+        files: [config/prometheus.yml, config/alerts.yml]
+        workload: deployment/prometheus
+      - name: blackbox-config
+        files: [config/blackbox.yml]
+        workload: deployment/blackbox-exporter
+      - name: grafana-provisioning
+        files: [grafana/datasource.yaml, grafana/dashboards.yaml]
+        workload: deployment/grafana
+      - name: grafana-dashboards
+        files: [grafana/seyoawe.json]
+        workload: deployment/grafana
   tasks:
+    - name: Create the manifest directory
+      ansible.builtin.file:
+        path: "{{ monitoring_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the monitoring manifests
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ monitoring_dir }}/"
+        mode: "0644"
+      with_fileglob:
+        - "{{ monitoring_src }}/*.yaml"
+
+    - name: Render the ConfigMaps
+      ansible.builtin.template:
+        src: monitoring-configmaps.yaml.j2
+        dest: "{{ monitoring_dir }}/configmaps.yaml"
+        mode: "0644"
+
     - name: Check for the Grafana admin Secret
       ansible.builtin.command: k3s kubectl -n monitoring get secret grafana-admin
       register: grafana_secret
@@ -144,7 +183,7 @@
       changed_when: false
 
     - name: Create the monitoring namespace
-      ansible.builtin.command: k3s kubectl apply -f {{ k8s_dir }}/base/monitoring/namespace.yaml
+      ansible.builtin.command: k3s kubectl apply -f {{ monitoring_dir }}/namespace.yaml
       register: ns
       changed_when: "'created' in ns.stdout"
 
@@ -158,9 +197,17 @@
       no_log: true
 
     - name: Apply monitoring manifests
-      ansible.builtin.command: k3s kubectl apply -k {{ k8s_dir }}/base/monitoring
+      ansible.builtin.command: k3s kubectl apply -f {{ monitoring_dir }}
       register: mon
       changed_when: "'configured' in mon.stdout or 'created' in mon.stdout"
+
+    # Pods read their ConfigMaps at start, so a changed file needs a restart.
+    - name: Restart the workloads whose configuration changed
+      ansible.builtin.command: k3s kubectl -n monitoring rollout restart {{ item.workload }}
+      loop: "{{ monitoring_configmaps }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: ("configmap/" ~ item.name ~ " configured") in mon.stdout_lines
 
     - name: Wait for the monitoring rollouts
       ansible.builtin.command: k3s kubectl -n monitoring rollout status {{ item }} --timeout=300s

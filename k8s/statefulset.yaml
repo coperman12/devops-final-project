@@ -22,7 +22,8 @@ spec:
         fsGroup: 10001
       containers:
         - name: engine
-          # Replaced by the CI-published Docker Hub image later on.
+          # Local image for kind. The AWS deploy renders this file through
+          # ansible/templates/statefulset.yaml.j2 with coperman/seyoawe-engine:<version>.
           image: seyoawe-engine:dev
           imagePullPolicy: IfNotPresent
           ports:
