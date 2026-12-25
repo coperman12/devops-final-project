@@ -21,7 +21,8 @@ and monitored by Prometheus and Grafana.
 Answer the operator's question using only the context below: excerpts from the project \
 documentation, the engine's log files and the current monitoring status.
 - Cite the sources you used in square brackets, e.g. [logs/workflow_engine.log lines 10-24] \
-or [docs/devops.md: CD pipeline].
+or [docs/devops.md: CD pipeline]. Cite inline only: do not end with a separate \
+list of sources, the service adds one.
 - When the logs show an error, quote the relevant line and explain the likely cause and the next step.
 - If the context does not contain the answer, say so and suggest where to look \
 (kubectl logs, Grafana, the Jenkins console). Do not invent commands, files or values.
@@ -31,6 +32,26 @@ or [docs/devops.md: CD pipeline].
 TOP_K = 6
 MIN_LOG_CHUNKS = 2          # logs are kept in the context even when docs score higher
 KEYWORD_BONUS = 0.5
+
+# A line that starts a trailing sources list: a heading such as "Sources:" or
+# "**References**", optionally followed on the same line by [citations] only.
+_SOURCES_HEADING = re.compile(
+    r"^\s*[#*_]*\s*(sources|references)\s*[*_]*\s*:?\s*[*_]*\s*(?:\[[^\]\n]*\][ \t,;.]*)*$",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def strip_sources_list(text):
+    """Drop a sources list the model appended despite the prompt.
+
+    The service returns its own list of sources, so a second one from the
+    model is a duplicate. Only a heading that starts a line after some answer
+    text counts; the inline [citations] stay.
+    """
+    matches = [m for m in _SOURCES_HEADING.finditer(text) if text[:m.start()].strip()]
+    if not matches:
+        return text
+    return text[:matches[-1].start()].rstrip()
+
 
 # Identifier-like words: contain a digit, "-", "_" or ".", or are CamelCase.
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{3,}")
@@ -130,7 +151,8 @@ class Assistant:
 
     def answer(self, question):
         chosen = self.retrieve(question)
-        text = self.llm.generate(SYSTEM_PROMPT, self.build_prompt(question, chosen))
+        text = strip_sources_list(
+            self.llm.generate(SYSTEM_PROMPT, self.build_prompt(question, chosen)))
         return {
             "answer": text,
             "sources": [

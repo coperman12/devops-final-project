@@ -1,6 +1,6 @@
 import pytest
 
-from assistant import Assistant, _identifiers
+from assistant import Assistant, _identifiers, strip_sources_list
 
 
 @pytest.fixture
@@ -70,3 +70,36 @@ def test_prompt_holds_context_status_and_question(make, llm, docs_dir, logs_dir)
 def test_without_status_the_prompt_says_so(llm, docs_dir, logs_dir):
     Assistant(llm, str(docs_dir), str(logs_dir)).answer("anything")
     assert "Current monitoring status:\nnot available" in llm.prompts[-1][1]
+
+
+# The answer the cloud E2E got from the model, with its own sources list at the end.
+ANSWER_WITH_LIST = """The run succeeded [logs/logger.log lines 1-2].
+
+Sources:
+- [logs/workflow_engine.log lines 1-14] shows the workflow completed SUCCESSFULLY.
+- [logs/logger.log lines 1-2] contains the logged message."""
+
+
+def test_a_trailing_sources_list_is_removed():
+    assert strip_sources_list(ANSWER_WITH_LIST) == "The run succeeded [logs/logger.log lines 1-2]."
+
+
+@pytest.mark.parametrize("heading", ["**Sources:**", "### References", "sources", "Sources: [a], [b lines 1-2]"])
+def test_heading_variants_are_recognised(heading):
+    assert strip_sources_list(f"Answer [a].\n\n{heading}\n- [a]") == "Answer [a]."
+
+
+@pytest.mark.parametrize("text", [
+    "The engine is up [docs/devops.md: Observability].",
+    "Check the sources: the logs and Grafana.",
+    "Sources:\n- nothing else was written",
+])
+def test_other_answers_are_left_as_they_are(text):
+    assert strip_sources_list(text) == text
+
+
+def test_answer_drops_the_models_sources_list(make, llm, docs_dir, logs_dir, monkeypatch):
+    monkeypatch.setattr(llm, "generate", lambda system, prompt: ANSWER_WITH_LIST)
+    result = make(llm, docs_dir, logs_dir).answer("Did hello_logger succeed?")
+    assert result["answer"] == "The run succeeded [logs/logger.log lines 1-2]."
+    assert result["sources"]
