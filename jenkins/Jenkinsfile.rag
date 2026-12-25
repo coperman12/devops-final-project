@@ -1,0 +1,149 @@
+// CI pipeline for the RAG troubleshooting assistant (rag/).
+//
+// Version coupling (shared with Jenkinsfile.engine and Jenkinsfile.cli):
+//   * jenkins/scripts/changes.sh compares engine, CLI and RAG sources with the
+//     previous release; jenkins/scripts/next_version.sh gives the version.
+//   * RAG changed               -> lint, unit tests, build, smoke test, push VERSION
+//   * only another one changed  -> no rebuild: promote image PREV_VERSION to VERSION
+//   * nothing changed           -> no release
+pipeline {
+    agent any
+
+    // Same triggers as the job definition in jenkins/image/casc.yaml.
+    triggers {
+        githubPush()
+        pollSCM('H/5 * * * *')
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE = 'coperman/seyoawe-rag'
+        DOCKERHUB = 'dockerhub-credentials'
+        GITHUB = 'github-credentials'
+        REPO_URL = 'github.com/coperman12/devops-final-project.git'
+        VENV = "${WORKSPACE}/.venv-rag"
+        // Docker credentials per job: the pipelines run in parallel on one
+        // Docker daemon, and one job's logout must not end another's push.
+        DOCKER_CONFIG = "${WORKSPACE}/.docker"
+    }
+
+    stages {
+        stage('Detect changes') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh 'git fetch --force --prune "https://$GH_USER:$GH_TOKEN@$REPO_URL" "+refs/tags/*:refs/tags/*"'
+                }
+                script {
+                    sh(script: 'jenkins/scripts/changes.sh', returnStdout: true).trim().split('\n').each { line ->
+                        def (key, value) = line.tokenize('=') + ['']
+                        env."${key}" = value
+                    }
+                    echo "previous=${env.PREV_VERSION} engine=${env.ENGINE_CHANGED} cli=${env.CLI_CHANGED} rag=${env.RAG_CHANGED} release=${env.RELEASE}"
+                    if (env.RELEASE == 'true') {
+                        env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
+                        currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"
+                        currentBuild.description = env.RAG_CHANGED == 'true' ? 'built' : "promoted from ${env.PREV_VERSION}"
+                    } else {
+                        currentBuild.description = 'no component changed'
+                    }
+                }
+            }
+        }
+
+        stage('Lint') {
+            when { environment name: 'RAG_CHANGED', value: 'true' }
+            steps {
+                sh '''
+                    python3 -m venv "$VENV"
+                    "$VENV/bin/pip" install -q -r rag/requirements.txt pytest flake8
+                    # Hard failures: syntax errors and undefined names.
+                    "$VENV/bin/flake8" --select=E9,F63,F7,F82 rag
+                    "$VENV/bin/flake8" --exit-zero rag | tail -n 15
+                '''
+            }
+        }
+
+        stage('Unit tests') {
+            when { environment name: 'RAG_CHANGED', value: 'true' }
+            steps {
+                // No AWS access needed: the tests replace Bedrock with a fake model.
+                sh '"$VENV/bin/python" -m pytest rag/tests --junitxml=reports/rag-tests.xml'
+            }
+            post {
+                always { junit allowEmptyResults: true, testResults: 'reports/rag-tests.xml' }
+            }
+        }
+
+        stage('Build image') {
+            when { environment name: 'RAG_CHANGED', value: 'true' }
+            steps {
+                sh 'docker build -f docker/Dockerfile.rag --build-arg VERSION="$VERSION" -t "$IMAGE:$VERSION" .'
+            }
+        }
+
+        stage('Smoke test') {
+            when { environment name: 'RAG_CHANGED', value: 'true' }
+            steps {
+                // The service starts and reports its version; Bedrock is not called.
+                sh '''
+                    docker rm -f rag-smoke >/dev/null 2>&1 || true
+                    docker run -d --name rag-smoke "$IMAGE:$VERSION"
+                    for i in $(seq 1 30); do
+                        if body=$(docker exec rag-smoke python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/healthz').read().decode())" 2>/dev/null); then
+                            echo "$body"
+                            echo "$body" | grep -q "\\"version\\":\\"$VERSION\\"" && exit 0
+                        fi
+                        sleep 2
+                    done
+                    docker logs rag-smoke
+                    exit 1
+                '''
+            }
+            post {
+                always { sh 'docker rm -f rag-smoke >/dev/null 2>&1 || true' }
+            }
+        }
+
+        stage('Publish') {
+            when {
+                allOf {
+                    environment name: 'RELEASE', value: 'true'
+                    expression { env.GIT_BRANCH in ['origin/main', 'main'] }
+                }
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: env.DOCKERHUB,
+                                                  usernameVariable: 'DH_USER',
+                                                  passwordVariable: 'DH_TOKEN')]) {
+                    sh '''
+                        echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
+                        if [ "$RAG_CHANGED" != true ]; then
+                            # Unchanged assistant: reuse the previous image under the new version.
+                            docker pull --platform linux/amd64 "$IMAGE:$PREV_VERSION"
+                            docker tag "$IMAGE:$PREV_VERSION" "$IMAGE:$VERSION"
+                            echo "promoted $IMAGE $PREV_VERSION -> $VERSION (no rebuild)"
+                        fi
+                        docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+                        docker push "$IMAGE:$VERSION"
+                        docker push "$IMAGE:latest"
+                    '''
+                }
+                withCredentials([usernamePassword(credentialsId: env.GITHUB,
+                                                  usernameVariable: 'GH_USER',
+                                                  passwordVariable: 'GH_TOKEN')]) {
+                    sh 'jenkins/scripts/push_tag.sh "$VERSION"'
+                }
+            }
+        }
+    }
+
+    post {
+        always { sh 'docker logout || true' }
+    }
+}

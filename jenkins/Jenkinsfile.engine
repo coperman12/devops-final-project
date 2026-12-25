@@ -1,12 +1,12 @@
 // CI pipeline for the SeyoAWE engine.
 //
-// Version coupling (shared with Jenkinsfile.cli):
-//   * jenkins/scripts/changes.sh compares engine and CLI sources with the
+// Version coupling (shared with Jenkinsfile.cli and Jenkinsfile.rag):
+//   * jenkins/scripts/changes.sh compares engine, CLI and RAG sources with the
 //     previous release; jenkins/scripts/next_version.sh gives the version.
-//     Both are deterministic, so the two pipelines always agree.
-//   * engine changed      -> lint, unit tests, validate, build, smoke test, push VERSION
-//   * only the CLI changed -> no rebuild: promote image PREV_VERSION to VERSION
-//   * nothing changed      -> no release
+//     Both are deterministic, so the three pipelines always agree.
+//   * engine changed            -> lint, unit tests, validate, build, smoke test, push VERSION
+//   * only another one changed  -> no rebuild: promote image PREV_VERSION to VERSION
+//   * nothing changed           -> no release
 pipeline {
     agent any
 
@@ -28,6 +28,9 @@ pipeline {
         GITHUB = 'github-credentials'         // tag fetch and push
         REPO_URL = 'github.com/coperman12/devops-final-project.git'
         VENV = "${WORKSPACE}/.venv"
+        // Docker credentials per job: the pipelines run in parallel on one
+        // Docker daemon, and one job's logout must not end another's push.
+        DOCKER_CONFIG = "${WORKSPACE}/.docker"
     }
 
     stages {
@@ -43,7 +46,7 @@ pipeline {
                         def (key, value) = line.tokenize('=') + ['']
                         env."${key}" = value
                     }
-                    echo "previous=${env.PREV_VERSION} engine=${env.ENGINE_CHANGED} cli=${env.CLI_CHANGED} release=${env.RELEASE}"
+                    echo "previous=${env.PREV_VERSION} engine=${env.ENGINE_CHANGED} cli=${env.CLI_CHANGED} rag=${env.RAG_CHANGED} release=${env.RELEASE}"
                     if (env.RELEASE == 'true') {
                         env.VERSION = sh(script: 'jenkins/scripts/next_version.sh', returnStdout: true).trim()
                         currentBuild.displayName = "#${env.BUILD_NUMBER} v${env.VERSION}"

@@ -63,7 +63,7 @@ jobs:
   # run, and a new server must start the CI and accept a CD request at once.
   # The Jenkinsfiles declare the same values, so a run does not change them.
   - script: >
-      ['engine', 'cli', 'cd'].each { name ->
+      ['engine', 'cli', 'rag', 'cd'].each { name ->
         pipelineJob('seyoawe-' + name) {
           definition {
             cpsScm {
