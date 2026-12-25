@@ -1,9 +1,0 @@
-# Base manifests. Local kind uses them as-is (image seyoawe-engine:dev);
-# the AWS deploy wraps them in an overlay that sets the Docker Hub image,
-# the release version and a NodePort service.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - namespace.yaml
-  - service.yaml
-  - statefulset.yaml

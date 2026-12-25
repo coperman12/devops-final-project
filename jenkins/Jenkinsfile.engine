@@ -4,7 +4,7 @@
 //   * jenkins/scripts/changes.sh compares engine and CLI sources with the
 //     previous release; jenkins/scripts/next_version.sh gives the version.
 //     Both are deterministic, so the two pipelines always agree.
-//   * engine changed      -> lint, validate, build, smoke test, push VERSION
+//   * engine changed      -> lint, unit tests, validate, build, smoke test, push VERSION
 //   * only the CLI changed -> no rebuild: promote image PREV_VERSION to VERSION
 //   * nothing changed      -> no release
 pipeline {
@@ -66,6 +66,20 @@ pipeline {
                     # Style issues are reported but do not fail the build.
                     "$VENV/bin/flake8" --exit-zero engine/modules cli | tail -n 15
                 '''
+            }
+        }
+
+        stage('Unit tests') {
+            when { environment name: 'ENGINE_CHANGED', value: 'true' }
+            steps {
+                // Tests for the modules written in this repository (engine/tests).
+                sh '''
+                    "$VENV/bin/pip" install -q pytest
+                    "$VENV/bin/python" -m pytest engine/tests --junitxml=reports/engine-tests.xml
+                '''
+            }
+            post {
+                always { junit allowEmptyResults: true, testResults: 'reports/engine-tests.xml' }
             }
         }
 
