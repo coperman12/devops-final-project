@@ -2,6 +2,7 @@
 # CD pipeline inside the network of the bootstrap stack.
 #   * SSH only from the Jenkins server (security group reference)
 #   * engine API and Kubernetes API from Jenkins and the admin CIDR
+#   * IAM role seyoawe-node (bootstrap stack): Bedrock access for the RAG assistant
 
 data "aws_vpc" "main" {
   tags = { Name = "seyoawe-vpc" }
@@ -76,6 +77,15 @@ resource "aws_security_group" "node" {
     cidr_blocks     = [var.admin_cidr]
   }
 
+  ingress {
+    description     = "RAG assistant"
+    from_port       = var.rag_node_port
+    to_port         = var.rag_node_port
+    protocol        = "tcp"
+    security_groups = [data.aws_security_group.jenkins.id]
+    cidr_blocks     = [var.admin_cidr]
+  }
+
   egress {
     from_port   = 0
     to_port     = 0
@@ -107,14 +117,18 @@ resource "aws_instance" "node" {
   subnet_id              = data.aws_subnet.public.id
   vpc_security_group_ids = [aws_security_group.node.id]
   key_name               = aws_key_pair.node.key_name
+  iam_instance_profile   = "seyoawe-node"
 
   root_block_device {
     volume_size = 20
     volume_type = "gp3"
   }
 
+  # Pods reach the instance metadata (and the role credentials) through the
+  # container network, one hop more than the host: the limit must be 2.
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
   }
 
   tags = { Name = "seyoawe-k3s" }

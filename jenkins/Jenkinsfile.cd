@@ -1,5 +1,5 @@
 // CD pipeline: provision the k3s node with Terraform, configure it with
-// Ansible and deploy the engine at a released version.
+// Ansible and deploy the engine (and the RAG assistant) at a released version.
 //
 // Runs on the cloud Jenkins: AWS access comes from the instance IAM role,
 // Terraform state is in S3 (TF_STATE_BUCKET, set by the bootstrap stack).
@@ -26,6 +26,7 @@ pipeline {
         GITHUB = 'github-credentials'
         REPO_URL = 'github.com/coperman12/devops-final-project.git'
         IMAGE = 'coperman/seyoawe-engine'
+        RAG_IMAGE = 'coperman/seyoawe-rag'
         TF_IN_AUTOMATION = 'true'
         TF_VAR_aws_region = "${env.AWS_REGION}"
     }
@@ -47,6 +48,12 @@ pipeline {
                 }
                 // Fail early if the image for this version was never published.
                 sh 'docker manifest inspect "$IMAGE:$VERSION" > /dev/null'
+                // Releases before the RAG assistant have no image for it: deploy without it.
+                script {
+                    env.RAG_ENABLED = sh(script: 'docker manifest inspect "$RAG_IMAGE:$VERSION" > /dev/null 2>&1',
+                                         returnStatus: true) == 0 ? 'true' : 'false'
+                    echo "RAG assistant in v${env.VERSION}: ${env.RAG_ENABLED}"
+                }
             }
         }
 
@@ -89,7 +96,7 @@ pipeline {
             when { expression { params.ACTION == 'deploy' } }
             steps {
                 dir('ansible') {
-                    sh 'ansible-playbook -i inventory.ini site.yml -e engine_version="$VERSION"'
+                    sh 'ansible-playbook -i inventory.ini site.yml -e engine_version="$VERSION" -e rag_enabled="$RAG_ENABLED"'
                 }
             }
         }
@@ -106,10 +113,17 @@ pipeline {
                         grafana=$(terraform output -raw grafana_internal_url)
                         curl -sf -m 10 "$grafana/api/health"
                         echo
+                        if [ "$RAG_ENABLED" = true ]; then
+                            curl -sf -m 10 "$(terraform output -raw rag_internal_url)/healthz"
+                            echo
+                        fi
                         echo "public URLs (admin only):"
                         echo "  engine     $(terraform output -raw engine_url)"
                         echo "  grafana    $(terraform output -raw grafana_url)"
                         echo "  prometheus $(terraform output -raw prometheus_url)"
+                        if [ "$RAG_ENABLED" = true ]; then
+                            echo "  assistant  $(terraform output -raw rag_url)"
+                        fi
                     '''
                 }
             }
@@ -126,7 +140,11 @@ pipeline {
                     sh '''
                         engine=$(terraform -chdir=terraform/app output -raw engine_internal_url)
                         prometheus=$(terraform -chdir=terraform/app output -raw prometheus_internal_url)
-                        jenkins/scripts/e2e_test.sh "$VERSION" "$engine" "$prometheus"
+                        rag=""
+                        if [ "$RAG_ENABLED" = true ]; then
+                            rag=$(terraform -chdir=terraform/app output -raw rag_internal_url)
+                        fi
+                        jenkins/scripts/e2e_test.sh "$VERSION" "$engine" "$prometheus" "$rag"
                     '''
                 }
             }

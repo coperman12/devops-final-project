@@ -24,3 +24,18 @@ variable "admin_cidr" {
   type        = string
   default     = ""
 }
+
+variable "rag_inference_profiles" {
+  description = "Bedrock inference profiles the RAG assistant may call (the model is chosen in ansible/site.yml)"
+  type        = list(string)
+  default = [
+    "eu.amazon.nova-2-lite-v1:0",
+    "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+  ]
+}
+
+variable "rag_embedding_model" {
+  description = "Bedrock embedding model of the RAG assistant"
+  type        = string
+  default     = "amazon.titan-embed-text-v2:0"
+}

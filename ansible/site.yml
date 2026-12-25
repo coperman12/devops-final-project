@@ -3,7 +3,10 @@
 #   2. apply the k8s manifests; Ansible templates set the release image and
 #      add the NodePort service
 #   3. wait for the rollout and check the API answers
-#   4. deploy the monitoring stack (Prometheus, Grafana), with its config
+#   4. deploy the RAG troubleshooting assistant of the same release, with the
+#      documentation in a ConfigMap (skipped with -e rag_enabled=false, for
+#      releases published before the assistant existed)
+#   5. deploy the monitoring stack (Prometheus, Grafana), with its config
 #      files rendered into ConfigMaps, and check its targets
 #
 # Usage: ansible-playbook site.yml -e engine_version=0.3.2
@@ -132,6 +135,91 @@
     - name: Report
       ansible.builtin.debug:
         msg: "deployed {{ image.stdout }}"
+
+- name: Deploy the RAG troubleshooting assistant
+  hosts: k3s
+  become: true
+  vars:
+    rag_enabled: true
+    rag_image: coperman/seyoawe-rag
+    rag_model_id: eu.amazon.nova-2-lite-v1:0
+    rag_node_port: 30400
+    rag_dir: /opt/seyoawe/k8s/rag
+    repo_root: "{{ playbook_dir | dirname }}"
+  tasks:
+    - name: Remove the assistant (this release has none)
+      ansible.builtin.command: >
+        k3s kubectl -n seyoawe delete deployment/seyoawe-rag service/seyoawe-rag
+        service/seyoawe-rag-public configmap/rag-docs --ignore-not-found
+      register: rag_removed
+      changed_when: "'deleted' in rag_removed.stdout"
+      when: not (rag_enabled | bool)
+
+    - name: Deploy and check the assistant
+      when: rag_enabled | bool
+      block:
+        # The documents it answers from: the docs, the manifest and usage
+        # reference of every module, and the workflows the engine serves.
+        - name: Find the module manifests and workflows
+          ansible.builtin.find:
+            paths:
+              - "{{ repo_root }}/engine/modules"
+              - "{{ repo_root }}/engine/workflows/default"
+            patterns: [module.yaml, "*.yaml"]
+            recurse: true
+            depth: 2
+          delegate_to: localhost
+          become: false
+          register: rag_found
+
+        - name: List the documents
+          ansible.builtin.set_fact:
+            rag_doc_files: >-
+              {{ ['README.md', 'docs/devops.md']
+                 + (rag_found.files | map(attribute='path') | map('relpath', repo_root)
+                    | reject('search', '/samples/') | sort) }}
+
+        - name: Create the manifest directory
+          ansible.builtin.file:
+            path: "{{ rag_dir }}"
+            state: directory
+            mode: "0755"
+
+        - name: Render the assistant manifests and its documents
+          ansible.builtin.template:
+            src: "{{ item }}.j2"
+            dest: "{{ rag_dir }}/{{ item }}"
+            mode: "0644"
+          loop:
+            - rag-docs.yaml
+            - rag.yaml
+
+        - name: Apply the assistant manifests
+          ansible.builtin.command: k3s kubectl apply -f {{ rag_dir }}
+          register: rag_apply
+          changed_when: "'configured' in rag_apply.stdout or 'created' in rag_apply.stdout"
+
+        # The documents are read at start, so changed docs need a restart.
+        - name: Restart the assistant when the documents changed
+          ansible.builtin.command: k3s kubectl -n seyoawe rollout restart deployment/seyoawe-rag
+          when: "'configmap/rag-docs configured' in rag_apply.stdout_lines"
+
+        - name: Wait for the rollout
+          ansible.builtin.command: k3s kubectl -n seyoawe rollout status deployment/seyoawe-rag --timeout=300s
+          changed_when: false
+
+        - name: Check the assistant answers
+          ansible.builtin.uri:
+            url: "http://localhost:{{ rag_node_port }}/healthz"
+            return_content: true
+          register: rag_health
+          retries: 10
+          delay: 5
+          until: rag_health is succeeded
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: "RAG assistant {{ rag_health.json.version }} up, model {{ rag_model_id }}, {{ rag_doc_files | length }} documents"
 
 - name: Deploy monitoring
   hosts: k3s

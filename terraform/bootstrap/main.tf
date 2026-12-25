@@ -147,6 +147,64 @@ resource "aws_iam_instance_profile" "jenkins" {
   role = aws_iam_role.jenkins.name
 }
 
+# --- k3s node IAM role ----------------------------------------------------
+# The node's pods reach Amazon Bedrock through this role (the RAG assistant),
+# so no AWS keys are stored in the cluster. It is created here, by the
+# workstation, so Jenkins only needs to pass it to the node, not create IAM.
+
+resource "aws_iam_role" "node" {
+  name = "seyoawe-node"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+# Invoke only the models the assistant uses. A cross-region inference profile
+# may route a request to any region of the profile, hence the wildcard region
+# on the foundation models behind it.
+resource "aws_iam_role_policy" "node_bedrock" {
+  name = "bedrock-invoke"
+  role = aws_iam_role.node.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = ["bedrock:InvokeModel"]
+      Resource = concat(
+        [for p in var.rag_inference_profiles :
+        "arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:inference-profile/${p}"],
+        [for p in var.rag_inference_profiles :
+        "arn:aws:bedrock:*::foundation-model/${replace(p, "/^[a-z]+\\./", "")}"],
+        ["arn:aws:bedrock:${var.aws_region}::foundation-model/${var.rag_embedding_model}"]
+      )
+    }]
+  })
+}
+
+resource "aws_iam_instance_profile" "node" {
+  name = "seyoawe-node"
+  role = aws_iam_role.node.name
+}
+
+# Jenkins (Terraform in the CD pipeline) attaches the node role to the instance.
+resource "aws_iam_role_policy" "jenkins_pass_node_role" {
+  name = "pass-node-role"
+  role = aws_iam_role.jenkins.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["iam:PassRole", "iam:GetRole", "iam:GetInstanceProfile"]
+      Resource = [aws_iam_role.node.arn, aws_iam_instance_profile.node.arn]
+    }]
+  })
+}
+
 # --- Jenkins admin password ------------------------------------------------
 
 resource "random_password" "jenkins_admin" {

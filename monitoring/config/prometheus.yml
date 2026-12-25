@@ -72,6 +72,18 @@ scrape_configs:
       - source_labels: [__meta_kubernetes_pod_node_name]
         target_label: node
 
+  # The RAG assistant, found through its service: no target when the
+  # deployed release has no assistant.
+  - job_name: seyoawe-rag
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: [seyoawe]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        regex: seyoawe-rag
+        action: keep
+
   - job_name: kube-state-metrics
     static_configs:
       - targets: [kube-state-metrics.monitoring.svc:8080]

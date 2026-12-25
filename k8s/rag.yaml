@@ -1,0 +1,98 @@
+# RAG troubleshooting assistant: answers questions from the documentation
+# (ConfigMap rag-docs) and the engine's logs, with Amazon Bedrock.
+# It reads logs/ from the engine's volume, read-only. The volume is
+# ReadWriteOnce, which is per node: both pods run on the single node.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: seyoawe-rag
+  namespace: seyoawe
+  labels:
+    app: seyoawe-rag
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: seyoawe-rag
+  template:
+    metadata:
+      labels:
+        app: seyoawe-rag
+    spec:
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+      containers:
+        - name: rag
+          # Local image for kind. The AWS deploy renders this file through
+          # ansible/templates/rag.yaml.j2 with coperman/seyoawe-rag:<version>.
+          image: seyoawe-rag:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: AWS_REGION
+              value: eu-central-1
+            - name: RAG_MODEL_ID
+              value: eu.amazon.nova-2-lite-v1:0
+            - name: RAG_EMBED_MODEL_ID
+              value: amazon.titan-embed-text-v2:0
+            - name: RAG_DOCS_DIR
+              value: /opt/rag/docs
+            - name: RAG_LOGS_DIR
+              value: /opt/rag/logs
+            - name: PROMETHEUS_URL
+              value: http://prometheus.monitoring.svc:9090
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: docs
+              mountPath: /opt/rag/docs
+              readOnly: true
+            - name: engine-data
+              mountPath: /opt/rag/logs
+              subPath: logs
+              readOnly: true
+      volumes:
+        - name: docs
+          configMap:
+            name: rag-docs
+            optional: true
+        - name: engine-data
+          persistentVolumeClaim:
+            claimName: data-seyoawe-engine-0
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seyoawe-rag
+  namespace: seyoawe
+  labels:
+    app: seyoawe-rag
+spec:
+  type: ClusterIP
+  selector:
+    app: seyoawe-rag
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

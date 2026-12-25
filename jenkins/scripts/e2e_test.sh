@@ -7,14 +7,17 @@
 #      logs/logger.log; the pod is deleted and the line is still there after
 #      the restart (state volume)
 #   4. Prometheus sees the engine API up again after the restart
+#   5. (when RAG_URL is given) sawectl ask: the RAG assistant finds the run id
+#      in the engine logs and puts it in its answer
 #
-# Usage: GH_TOKEN=... e2e_test.sh VERSION ENGINE_URL PROMETHEUS_URL
+# Usage: GH_TOKEN=... e2e_test.sh VERSION ENGINE_URL PROMETHEUS_URL [RAG_URL]
 #   run from the repository root; terraform/app must hold the deployed state.
 set -euo pipefail
 
 version=$1
 engine_url=$2
 prometheus_url=$3
+rag_url=${4:-}
 repo=coperman12/devops-final-project
 api="https://api.github.com/repos/${repo}"
 auth=(-H "Authorization: Bearer ${GH_TOKEN}")
@@ -49,5 +52,13 @@ for _ in $(seq 1 18); do
   sleep 10
 done
 [ "$up" = 1 ] || { echo "Prometheus does not see the engine up" >&2; exit 1; }
+
+if [ -n "$rag_url" ]; then
+  echo "==> 5. RAG assistant: ask about run ${run_id}"
+  answer=$("$sawectl" ask --server "${rag_url#http://}" \
+    "What did the hello_logger workflow log for run ${run_id}, and did the run succeed?")
+  echo "$answer" | sed 's/^/    /'
+  grep -qF "$run_id" <<< "$answer" || { echo "the answer does not mention run ${run_id}" >&2; exit 1; }
+fi
 
 echo "==> E2E passed: release v${version}, run ${run_id}"

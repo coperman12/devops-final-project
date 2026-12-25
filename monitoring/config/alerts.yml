@@ -45,6 +45,25 @@ groups:
           summary: SeyoAWE state volume is not bound
           description: PVC {{ $labels.persistentvolumeclaim }} is not Bound; workflow state cannot be saved.
 
+  - name: seyoawe-rag
+    rules:
+      - alert: RagAssistantDown
+        expr: up{job="seyoawe-rag"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: RAG assistant does not answer
+          description: Prometheus has not reached the assistant's /metrics for 5 minutes.
+
+      - alert: RagAssistantErrors
+        expr: increase(rag_questions_total{result="error"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: RAG assistant failed to answer
+          description: '{{ $value | humanize }} questions failed in 15 minutes (usually Bedrock access); see the seyoawe-rag log.'
+
   - name: node
     rules:
       - alert: NodeMemoryHigh

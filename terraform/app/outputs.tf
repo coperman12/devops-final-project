@@ -35,3 +35,13 @@ output "prometheus_internal_url" {
   description = "Prometheus from Jenkins (private network)"
   value       = "http://${aws_instance.node.private_ip}:${var.prometheus_node_port}"
 }
+
+output "rag_url" {
+  description = "RAG assistant chat page from the admin workstation"
+  value       = "http://${aws_eip.node.public_ip}:${var.rag_node_port}"
+}
+
+output "rag_internal_url" {
+  description = "RAG assistant from Jenkins (private network)"
+  value       = "http://${aws_instance.node.private_ip}:${var.rag_node_port}"
+}

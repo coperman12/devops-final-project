@@ -31,3 +31,9 @@ variable "grafana_node_port" {
   type        = number
   default     = 30300
 }
+
+variable "rag_node_port" {
+  description = "NodePort that exposes the RAG assistant"
+  type        = number
+  default     = 30400
+}
