@@ -258,3 +258,37 @@ def test_usage_examples_use_module_class(engine_modules):
     _, steps = sawectl.load_all_usage_examples(engine_modules, selected=["command_module", "logger"])
     actions = sorted(s["action"] for s in steps)
     assert actions == ["command_module.Command.run", "logger.Logger.run"]
+
+
+# --- ask (RAG assistant) ---
+
+def _fake_ask(monkeypatch, status, body, calls):
+    def fake_post(url, json=None, timeout=None):
+        calls.append({"url": url, "json": json})
+        return _FakeResponse(body, status)
+    monkeypatch.setattr(sawectl.requests, "post", fake_post)
+
+
+def test_ask_prints_answer_and_sources(monkeypatch, capsys):
+    calls = []
+    _fake_ask(monkeypatch, 200, {"answer": "The run succeeded.",
+                                 "sources": [{"source": "logs/logger.log", "ref": "lines 1-15"}]}, calls)
+    sawectl.ask_assistant(SimpleNamespace(server="node:30400", question="Did run 42 succeed?"))
+    assert calls == [{"url": "http://node:30400/api/ask", "json": {"question": "Did run 42 succeed?"}}]
+    out = capsys.readouterr().out
+    assert "The run succeeded." in out
+    assert "logs/logger.log (lines 1-15)" in out
+
+
+def test_ask_fails_when_the_assistant_cannot_answer(monkeypatch, capsys):
+    _fake_ask(monkeypatch, 502, {"error": "the assistant could not answer"}, [])
+    with pytest.raises(SystemExit) as exc:
+        sawectl.ask_assistant(SimpleNamespace(server="node:30400", question="why?"))
+    assert exc.value.code == 1
+    assert "could not answer" in capsys.readouterr().out
+
+
+def test_ask_fails_when_the_assistant_is_unreachable(capsys):
+    with pytest.raises(SystemExit):
+        sawectl.ask_assistant(SimpleNamespace(server="127.0.0.1:1", question="why?"))
+    assert "not reachable" in capsys.readouterr().out

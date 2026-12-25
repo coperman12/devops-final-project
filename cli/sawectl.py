@@ -415,6 +415,27 @@ def run_workflow(args):
     print(f"[SUCCESS] Workflow triggered ({url}). Response: {body}")
 
 
+def ask_assistant(args):
+    """Ask the RAG troubleshooting assistant: POST /api/ask on its server."""
+    url = f"http://{args.server}/api/ask"
+    try:
+        res = requests.post(url, json={"question": args.question}, timeout=120)
+        body = res.json()
+    except Exception as e:
+        print(f"[ERROR] The assistant is not reachable: {e}")
+        sys.exit(1)
+    if res.status_code != 200:
+        print(f"[ERROR] The assistant could not answer: {body.get('error', res.status_code)}")
+        sys.exit(1)
+
+    print(body.get("answer", ""))
+    sources = body.get("sources") or []
+    if sources:
+        print("\nSources:")
+        for s in sources:
+            print(f"  - {s.get('source')} ({s.get('ref')})")
+
+
 def init_module(args):
     module_dir = Path(f"modules/{args.name}")
     module_dir.mkdir(parents=True, exist_ok=True)
@@ -577,6 +598,12 @@ def main():
     p_run.add_argument("--payload", help="JSON payload sent to the workflow (default: {})")
     p_run.set_defaults(func=run_workflow)
 
+    # ask
+    p_ask = subparsers.add_parser("ask", help="Ask the RAG troubleshooting assistant a question")
+    p_ask.add_argument("question")
+    p_ask.add_argument("--server", required=True, help="Address of the assistant (host:port)")
+    p_ask.set_defaults(func=ask_assistant)
+
     # validate-workflow (deep)
     p_val = subparsers.add_parser("validate-workflow", help="Validate a workflow file deeply")
     p_val.add_argument("--workflow", required=True)
@@ -622,6 +649,7 @@ def main():
         init workflow         Create a new workflow (minimal or full template)
         init module           Scaffold a new module with manifest, code, and usage reference
         run                   Trigger an ad-hoc workflow against a running SeyoAWE engine
+        ask                   Ask the RAG troubleshooting assistant about logs, alerts or docs
         validate-workflow     Deep-validate a workflow against schema and module manifests
         validate-modules      Validate all module.yaml manifests in the modules directory
 
@@ -640,6 +668,10 @@ def main():
                                      (default: from workflows/<customer_id>/, else 'default')
         --payload <json>             JSON payload for the workflow's match/payload_parser
 
+        Options for `ask`:
+        <question>                   The question, in quotes
+        --server <host:port>         Address of the RAG assistant (e.g., localhost:30400)
+
         Options for `validate-workflow`:
         --workflow <file>            Workflow file to validate
         --modules <dir>              Path to modules directory (default: ./modules)
@@ -654,6 +686,7 @@ def main():
         sawectl init workflow my_workflow --full --modules slack_module,email_module
         sawectl run --workflow workflows/default/hello_logger.yaml --server localhost:8080 \\
             --payload '{"action": "hello"}'
+        sawectl ask --server localhost:30400 "Why did the last hello_logger run fail?"
         sawectl validate-workflow --workflow workflows/my_workflow.yaml --verbose
         sawectl validate-modules
 
