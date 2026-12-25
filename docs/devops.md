@@ -16,6 +16,7 @@ and the Kubernetes node that runs the engine.
 - [CI pipelines](#ci-pipelines)
 - [CD pipeline](#cd-pipeline)
 - [Observability](#observability)
+- [Logging](#logging)
 - [Setting up the platform](#setting-up-the-platform)
 - [Day-to-day operations](#day-to-day-operations)
 - [Secrets](#secrets)
@@ -59,16 +60,16 @@ in Jenkins.
 ## Repository layout
 
 ```
-engine/            engine binary, configuration, modules and workflows
+engine/            engine binary, configuration, modules, workflows, tests/
 cli/               sawectl CLI, JSON schemas, requirements, tests/
 docker/            Dockerfile.engine, Dockerfile.cli
-k8s/               namespace, services, StatefulSet, kustomization (base)
-k8s/monitoring/    Prometheus, Grafana, exporters, alert rules, dashboard
+k8s/               engine manifests: namespace, services, StatefulSet
+monitoring/        Prometheus, Grafana, exporters, alert rules, dashboard
 jenkins/           Jenkinsfile.engine, Jenkinsfile.cli, Jenkinsfile.cd
 jenkins/scripts/   versioning and release helpers used by the pipelines
 jenkins/image/     Jenkins server image: plugins, tools, JCasC (casc.yaml)
 terraform/         bootstrap/ (platform) and app/ (k3s node)
-ansible/           jenkins.yml (Jenkins server), site.yml (k3s + deploy)
+ansible/           jenkins.yml (Jenkins server), site.yml (k3s + deploy), templates/
 scripts/           bootstrap.sh, destroy.sh (and common.sh, shared helpers)
 ```
 
@@ -129,7 +130,7 @@ docker exec <container> cat logs/logger.log    # the line with "run 42"
 
 ## Kubernetes
 
-`k8s/` is a kustomize base:
+`k8s/` holds the engine manifests:
 
 - Namespace `seyoawe`.
 - StatefulSet `seyoawe-engine`, one replica, TCP probes on the API port,
@@ -139,15 +140,19 @@ docker exec <container> cat logs/logger.log    # the line with "run 42"
 - Services: `seyoawe-headless` for the StatefulSet and `seyoawe-engine`
   (ClusterIP).
 
-On AWS, Ansible renders an overlay (`ansible/templates/`) that sets the image
-to `coperman/seyoawe-engine:<version>` and adds a NodePort service on `30080`.
+On AWS, Ansible copies these files to the node and renders two templates
+(`ansible/templates/`):
+
+- `statefulset.yaml.j2` reads `k8s/statefulset.yaml` and sets the image to
+  `coperman/seyoawe-engine:<version>`, so the manifest has a single copy.
+- `service-nodeport.yaml.j2` adds a NodePort service on `30080`.
 
 Run it on a local cluster (kind):
 
 ```bash
 kind create cluster
 kind load docker-image seyoawe-engine:dev
-kubectl apply -k k8s/
+kubectl apply -f k8s/
 kubectl -n seyoawe rollout status statefulset/seyoawe-engine
 ```
 
@@ -212,10 +217,12 @@ Both pipelines start on a GitHub push webhook to `main`, and also poll every
 1. Detect changes: fetch tags, run `changes.sh` and `next_version.sh`.
 2. Lint: `flake8` on `engine/modules` and `cli`. Syntax errors and undefined
    names fail the build, and style warnings are only reported.
-3. Validate the modules and workflows with the CLI.
-4. Build the image with `--build-arg VERSION`.
-5. Smoke test: run the container and wait for it to become healthy.
-6. Publish (only on `main` and only when there is a release): push
+3. Unit tests: pytest on `engine/tests` (the `logger` module, and the bundled
+   workflows that call it), with a JUnit report.
+4. Validate the modules and workflows with the CLI.
+5. Build the image with `--build-arg VERSION`.
+6. Smoke test: run the container and wait for it to become healthy.
+7. Publish (only on `main` and only when there is a release): push
    `coperman/seyoawe-engine:<version>` and `:latest` (or promote), then push
    the tag.
 
@@ -249,8 +256,8 @@ what happened: `built`, `promoted from <version>` or `no component changed`.
 4. Terraform apply. This writes `ansible/inventory.ini`.
 5. Ansible `site.yml`:
    - Install k3s.
-   - Copy the base manifests and render the overlay for the version.
-   - Run `kubectl apply -k` and wait for the rollout.
+   - Copy the engine manifests and render the templates for the version.
+   - Run `kubectl apply -f` and wait for the rollout.
 6. Ansible deploys the monitoring stack and checks that every Prometheus
    target is up and the engine probe succeeds.
 7. Verify: call the engine and Grafana from Jenkins over the private IP and
@@ -271,13 +278,24 @@ and to the admin IP only.
 
 ## Observability
 
-`k8s/monitoring/` is deployed by the CD pipeline next to the engine, in the
-`monitoring` namespace. It also works on a local cluster:
+`monitoring/` is deployed by the CD pipeline next to the engine, in the
+`monitoring` namespace. The configuration files in `monitoring/config/` and
+`monitoring/grafana/` are mounted as ConfigMaps, one key per file. Ansible
+renders them with `ansible/templates/monitoring-configmaps.yaml.j2` and
+restarts a workload when its ConfigMap changed.
+
+It also works on a local cluster:
 
 ```bash
-kubectl apply -f k8s/monitoring/namespace.yaml
+kubectl apply -f monitoring/namespace.yaml
 kubectl -n monitoring create secret generic grafana-admin --from-literal=password=<choose one>
-kubectl apply -k k8s/monitoring
+kubectl -n monitoring create configmap prometheus-config \
+  --from-file=monitoring/config/prometheus.yml --from-file=monitoring/config/alerts.yml
+kubectl -n monitoring create configmap blackbox-config --from-file=monitoring/config/blackbox.yml
+kubectl -n monitoring create configmap grafana-provisioning \
+  --from-file=monitoring/grafana/datasource.yaml --from-file=monitoring/grafana/dashboards.yaml
+kubectl -n monitoring create configmap grafana-dashboards --from-file=monitoring/grafana/seyoawe.json
+kubectl apply -f monitoring/
 ```
 
 | Component | Role |
@@ -304,7 +322,7 @@ serve. It is therefore monitored from the outside: the probe accepts 200 and
 - Node CPU, memory and disk.
 - A table of pending and firing alerts.
 
-**Alert rules** (`k8s/monitoring/config/alerts.yml`):
+**Alert rules** (`monitoring/config/alerts.yml`):
 
 | Alert | Fires when |
 |---|---|
@@ -330,6 +348,28 @@ the node:
 ```bash
 k3s kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d
 ```
+
+## Logging
+
+Logs stay where Kubernetes and the engine write them. There is no separate
+log stack.
+
+| Source | Where | Read it with |
+|---|---|---|
+| Engine process: start-up and HTTP access log | container stdout, kept and rotated by the kubelet | `kubectl -n seyoawe logs seyoawe-engine-0` |
+| Engine components (workflow engine, triggers, lifetimes, API) | one file each in `logs/` on the state volume; level and format from `logging` in `engine/configuration/config.yaml` | `kubectl -n seyoawe exec seyoawe-engine-0 -- tail logs/workflow_engine.log` |
+| Workflow output (`logger` module) | `logs/logger.log` on the state volume | `kubectl -n seyoawe exec seyoawe-engine-0 -- tail logs/logger.log` |
+| Pipelines | console log and JUnit reports of each build | Jenkins |
+
+On the AWS node the same commands run as `k3s kubectl`. `logs/` is on the
+PVC, so the files survive a pod restart; the E2E stage checks this after
+every deploy.
+
+A central log store (Loki or ELK) is left out on purpose: there is one engine
+pod on one node, its logs are already on a persistent volume, and Loki or
+Elasticsearch would need memory the t3.small does not have next to k3s, the
+engine and Prometheus. With more replicas or nodes, Loki with Promtail would be
+the next step, added to Grafana as a second data source.
 
 ## Setting up the platform
 
@@ -423,6 +463,9 @@ git-ignored.
 - **Plain manifests for monitoring instead of a Helm chart.** The full
   kube-prometheus stack does not fit in 2GB next to k3s and the engine; the
   plain manifests use about 400MiB and every setting is visible in the repo.
+- **Ansible templates instead of kustomize.** Ansible already runs the deploy,
+  so it also sets the release image and adds the NodePort. `k8s/` stays the
+  only copy of the engine manifests and is applied as-is on a local cluster.
 - **Traefik is turned off in k3s.** Services are exposed as NodePorts, so the
   ingress controller would only use memory.
 - **Separate Terraform stacks.** The CD pipeline can create and destroy the
